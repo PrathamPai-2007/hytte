@@ -189,7 +189,7 @@ impl Model {
         let ran = (s.source == "agent" && s.event == TaskEvent::Done)
             .then(|| existing.map(|i| now.saturating_duration_since(self.tasks[i].started)))
             .flatten();
-        agent.take(s.agent.clone());
+        agent.take(s.agent);
         // An agent's turn ended with a reply: its first line on a card for the "Open on
         // finish" time, Copy takes all of it. A pending ask or warning (amber) keeps the card.
         if s.source == "agent"

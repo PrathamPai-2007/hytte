@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. Each version ends with a short note for people who change Hytte.
 
+## 1.11.1
+
+- **Patch release.** Shelf staging tests now use isolated temporary stores, and task updates avoid a redundant agent-state clone. No user-facing configuration or protocol changes.
+
 ## 1.11.0
 
 - **`events` can wait.** The MCP `events` tool takes `wait` (0 to 25 seconds): the call holds until something new happens instead of coming back empty, so an agent does not have to poll in a loop. It is still a cursor (`since`, `next`).

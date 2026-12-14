@@ -164,6 +164,17 @@ pub fn stage(
     existing: &[PathBuf],
     room: usize,
 ) -> Vec<ShelfItem> {
+    stage_at(cfg, paths, text, existing, room, &store_dir())
+}
+
+fn stage_at(
+    cfg: &Shelf,
+    paths: &[PathBuf],
+    text: Option<&str>,
+    existing: &[PathBuf],
+    room: usize,
+    store: &Path,
+) -> Vec<ShelfItem> {
     let mut out: Vec<ShelfItem> = vec![];
     for p in paths {
         if out.len() >= room
@@ -180,8 +191,8 @@ pub fn stage(
             .to_string();
         let (path, owned) = if cfg.mode == "copy" {
             let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
-            let _ = std::fs::create_dir_all(store_dir());
-            let dst = unique_in(&store_dir(), &name);
+            let _ = std::fs::create_dir_all(store);
+            let dst = unique_in(store, &name);
             let mut left = COPY_LIMIT;
             if let Err(e) = copy_recursive(p, &dst, &mut left) {
                 if e.to_string().contains("too big") {
@@ -209,7 +220,7 @@ pub fn stage(
     }
     if let Some(text) = text.filter(|t| out.len() < room && !t.trim().is_empty()) {
         let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = std::fs::create_dir_all(store_dir());
+        let _ = std::fs::create_dir_all(store);
         let first: String = text
             .trim()
             .chars()
@@ -224,7 +235,7 @@ pub fn stage(
                 first.trim()
             }
         );
-        let path = unique_in(&store_dir(), &name);
+        let path = unique_in(store, &name);
         if std::fs::write(&path, text).is_ok() {
             let name = path
                 .file_name()
@@ -332,7 +343,8 @@ pub fn add_paths(cfg: &Shelf, items: &mut Vec<ShelfItem>, paths_in: &[PathBuf]) 
 /// Stash dropped text as a snippet file so it can be dragged out like any file.
 #[cfg(test)]
 pub fn add_text(cfg: &Shelf, items: &mut Vec<ShelfItem>, text: &str) -> usize {
-    let staged = stage(cfg, &[], Some(text), &[], room(cfg, items));
+    let store = std::env::temp_dir().join(format!("hytte-shelf-test-{}", std::process::id()));
+    let staged = stage_at(cfg, &[], Some(text), &[], room(cfg, items), &store);
     insert(cfg, items, staged)
 }
 
@@ -556,7 +568,8 @@ mod tests {
             max_items: 2,
             ..Shelf::default()
         };
-        let staged = stage(&cfg, &[f.clone(), dir.join("folder")], None, &[], 2);
+        let store = dir.join("store");
+        let staged = stage_at(&cfg, &[f.clone(), dir.join("folder")], None, &[], 2, &store);
         assert_eq!(staged.len(), 2);
         assert!(staged
             .iter()

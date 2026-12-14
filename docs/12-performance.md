@@ -100,6 +100,12 @@ When adding a feature, don't add a row here without good reason.
 
 ## Measuring
 
+### Bounded performance ledger
+
+| Change | Baseline | Result | Verdict |
+|---|---|---|---|
+| Move incoming `AgentInfo` into the task accumulator instead of cloning it during every task update | Smoke: 121 ms startup, 0.26% idle CPU, 15 MB private memory; 427 passed / 2 pre-existing shelf failures | Smoke: 99 ms startup, 0.104% idle CPU, 15.2 MB private memory; 427 passed / 2 same shelf failures | Keep: exact ownership-preserving simplification removes the redundant hot-path clone; idle metrics remain within noise and all budgets pass |
+
 ```powershell
 $env:HYTTE_PERF = "1"; .\target\release\hytte.exe
 ```
