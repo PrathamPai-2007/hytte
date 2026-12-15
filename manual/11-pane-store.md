@@ -1,10 +1,12 @@
 # 11. The pane store
 
-Ready-made panes you can install with one command, and what happens when an AI agent wants to add a pane or run something for you.
+Install ready-made panes from Settings or the CLI, and review panes an agent creates for you.
 
 ## Installing a ready-made pane
 
-Open a terminal and type:
+Open **Settings → Panes → Browse pane packs** to see the store. Use the Settings search field to filter the list by name or description. Select a pack to read its details, then choose **Install**. Review the Run card on the pill and choose **Run** to enable the pack.
+
+You can also browse and install from a terminal.
 
 ```powershell
 hytte pack search            # see what is available
@@ -13,6 +15,8 @@ hytte pack install docker    # download it
 ```
 
 Hytte then shows a card on the pill with the pane's command and two buttons, **Run** and **Ignore**. **Nothing runs until you press Run.** A new tab appears once you do. (**Dismiss** just hides the card for now; it asks again the next time Hytte starts.)
+
+If a pane is blank, run `hytte doctor` to check for a problem in its manifest, a pending Run card, or a missing command or PowerShell script.
 
 <img src="../docs/img/pack-run-card.png" alt="The card Hytte shows for a new pane: its command, with Run, Ignore and Dismiss" width="520">
 

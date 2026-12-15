@@ -186,12 +186,25 @@ fn skip_file() -> PathBuf {
 
 /// Removes the exe an update left behind (it was still running when it was renamed).
 pub fn cleanup() {
-    if let Some(dir) = std::env::current_exe()
+    let Some(old) = std::env::current_exe()
         .ok()
-        .and_then(|e| e.parent().map(Path::to_path_buf))
-    {
-        let _ = std::fs::remove_file(dir.join("hytte.exe.old"));
-    }
+        .and_then(|e| e.parent().map(|dir| dir.join("hytte.exe.old")))
+    else {
+        return;
+    };
+
+    // The old process can still have its executable open when the replacement starts. Windows
+    // then rejects the first delete attempt, so keep trying in the background instead of leaving
+    // hytte.exe.old behind until a later restart.
+    std::thread::spawn(move || {
+        for _ in 0..120 {
+            match std::fs::remove_file(&old) {
+                Ok(()) => return,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+                Err(_) => std::thread::sleep(Duration::from_millis(250)),
+            }
+        }
+    });
 }
 
 /// `manual`: from the tray, so also report "up to date" and errors, and ignore a skipped version.

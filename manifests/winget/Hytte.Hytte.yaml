@@ -1,7 +1,7 @@
 # Hytte winget manifest. Single-file reference manifest;
 # split into version/installer/locale files when submitting to winget-pkgs.
 PackageIdentifier: Hytte.Hytte
-PackageVersion: 1.11.1
+PackageVersion: 1.11.2
 PackageLocale: en-US
 Publisher: Hytte
 PackageName: Hytte
@@ -23,16 +23,16 @@ MinimumOSVersion: 10.0.22621.0
 Installers:
   - Architecture: x64
     InstallerType: zip
-    InstallerUrl: https://github.com/PrathamPai-2007/hytte/releases/download/v1.11.1/hytte-1.11.1-x64.zip
-    InstallerSha256: EDAD19E925D5FD90BB2E596E82A006FDE95306B2F3011B568AC130D1996192CB
+    InstallerUrl: https://github.com/PrathamPai-2007/hytte/releases/download/v1.11.2/hytte-1.11.2-x64.zip
+    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
     NestedInstallerType: portable
     NestedInstallerFiles:
       - RelativeFilePath: hytte.exe
         PortableCommandAlias: hytte
   - Architecture: arm64
     InstallerType: zip
-    InstallerUrl: https://github.com/PrathamPai-2007/hytte/releases/download/v1.11.1/hytte-1.11.1-arm64.zip
-    InstallerSha256: 48078C57DEF11404C3F4241F0C4BE25FF2337102866C9AD3BEF23B29A06CE3D6
+    InstallerUrl: https://github.com/PrathamPai-2007/hytte/releases/download/v1.11.2/hytte-1.11.2-arm64.zip
+    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
     NestedInstallerType: portable
     NestedInstallerFiles:
       - RelativeFilePath: hytte.exe

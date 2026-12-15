@@ -294,11 +294,6 @@ pub const CARD_ICONS: [&str; 4] = ["info", "ok", "warn", "error"];
 /// How long a card stays unless it says otherwise.
 pub const CARD_TTL_SECS: u32 = 10;
 pub const CARD_MAX_TTL_SECS: u32 = 3600;
-/// How long a waited-on card may sit in the queue behind other cards before the wait gives up.
-/// The daemon hangs up as soon as the card expires or is dismissed; this only caps a lost one.
-// ponytail: a fixed allowance, not "until shown"; tie the wait to the card's display if queues
-// of long cards ever make five minutes too short.
-pub const CARD_QUEUE_SECS: u64 = 300;
 
 /// The daemon's answer to a `card` sent with `wait`: which button was pressed.
 #[derive(Debug, Clone, Serialize, Deserialize)]

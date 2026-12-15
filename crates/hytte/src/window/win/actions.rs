@@ -5,6 +5,7 @@ use super::*;
 impl Ui {
     pub(super) fn run_action(&mut self, hwnd: HWND, a: Action) {
         match a {
+            Action::BrowsePacks | Action::PackInfo(_) | Action::InstallPack(_) => {}
             Action::DismissTask(id) => self.model.dismiss_task(&id),
             Action::DismissChip => {
                 let was_ask = self.model.chip.as_ref().is_some_and(|c| {
@@ -274,7 +275,8 @@ impl Ui {
                         Ok(()) => self.rerun(&task_id),
                         Err(e) => {
                             let msg = format!("Could not restart :{port} - {e}");
-                            self.model.chip = Some(Chip::new(msg, Instant::now()));
+                            self.model
+                                .interrupt(Chip::new(msg, Instant::now()), Instant::now());
                         }
                     }
                     crate::ports::request_refresh();
@@ -297,7 +299,8 @@ impl Ui {
                         Ok(()) => format!("Stopped :{port}"),
                         Err(e) => format!("Could not stop :{port} - {e}"),
                     };
-                    self.model.chip = Some(Chip::new(msg, Instant::now()));
+                    self.model
+                        .interrupt(Chip::new(msg, Instant::now()), Instant::now());
                     crate::ports::request_refresh();
                 } else {
                     self.model.kill_armed =
@@ -328,7 +331,8 @@ impl Ui {
                         text: None,
                         op: Some(op),
                     };
-                    self.model.chip = Some(Chip::new("Working…", Instant::now()));
+                    self.model
+                        .interrupt(Chip::new("Working…", Instant::now()), Instant::now());
                     let _ = self.shared.drop_tx.send(job);
                 }
             }
@@ -358,7 +362,8 @@ impl Ui {
                         Ok(()) => format!("Stopped process {pid}"),
                         Err(e) => format!("Could not stop process {pid} - {e}"),
                     };
-                    self.model.chip = Some(Chip::new(msg, Instant::now()));
+                    self.model
+                        .interrupt(Chip::new(msg, Instant::now()), Instant::now());
                 } else {
                     self.model.chip_armed = Some(Instant::now() + crate::ui_state::KILL_CONFIRM);
                 }
@@ -638,9 +643,13 @@ impl Ui {
         }
         if c.cmd == "card" {
             let id = self.model.card(&c, now);
-            if let Some(r) = reply {
+            if c.clear || reply.is_some() {
                 self.card_waits.retain(|w| w.0 != id);
-                self.card_waits.push((id, r));
+            }
+            if let Some(r) = reply {
+                if self.model.has_card(&id) {
+                    self.card_waits.push((id, r));
+                }
             }
             return;
         }
@@ -662,7 +671,8 @@ impl Ui {
     pub(super) fn show_welcome(&mut self, now: Instant) {
         if let Some((tour, step)) = self.welcome {
             let hotkey = &self.cfg.general.hotkey;
-            self.model.chip = Some(crate::welcome::chip(tour, step, hotkey, now));
+            self.model
+                .push_chip(crate::welcome::chip(tour, step, hotkey, now), now);
         }
     }
 
@@ -695,6 +705,9 @@ impl Ui {
     /// past `ASK_WAIT_SECS` are dropped: their pipe already gave up and the agent asked in
     /// its terminal.
     pub(super) fn show_ask(&mut self, now: Instant) {
+        if self.model.chip.as_ref().is_some_and(|c| c.waited_on) {
+            return;
+        }
         let wait = Duration::from_secs(hytte_proto::ASK_WAIT_SECS);
         self.asks.retain(|a| now.duration_since(a.2) < wait);
         let Some((id, summary, at, _)) = self.asks.front() else {
@@ -708,7 +721,14 @@ impl Ui {
         c.tone = crate::ui_state::Tone::Warn;
         c.hold = wait;
         c.prio = crate::ui_state::Prio::Ask;
-        self.model.requeue_card();
+        if self
+            .model
+            .chip
+            .as_ref()
+            .is_none_or(|chip| chip.prio != crate::ui_state::Prio::Ask)
+        {
+            self.model.requeue_card();
+        }
         c.extra = vec![
             ("Allow".into(), ChipAction::Answer(*id, true)),
             ("Deny".into(), ChipAction::Answer(*id, false)),

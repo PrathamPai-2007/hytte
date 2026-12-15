@@ -157,7 +157,7 @@ impl Ui {
                 Instant::now(),
             );
             c.tone = crate::ui_state::Tone::Info;
-            self.model.chip = Some(c);
+            self.model.interrupt(c, Instant::now());
             return;
         }
         let job = match src {
@@ -182,7 +182,7 @@ impl Ui {
                     None => {
                         let mut c = Chip::new("That file isn't plain text.", Instant::now());
                         c.tone = crate::ui_state::Tone::Info;
-                        self.model.chip = Some(c);
+                        self.model.interrupt(c, Instant::now());
                         return;
                     }
                 }

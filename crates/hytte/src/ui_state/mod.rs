@@ -261,9 +261,6 @@ pub struct Model {
     /// What happened lately, for an agent that polls `events` (`query.rs`).
     pub events: query::EventLog,
     /// Live cards (`hytte card`) waiting for the chip, oldest first.
-    // ponytail: a chip set directly elsewhere (a download, a notice) replaces a card on it
-    // without requeueing; a progress card comes back with its next update. Route every chip
-    // through one setter if that ever loses a waited-on card in practice.
     pub cards: std::collections::VecDeque<Chip>,
     /// Numbers live cards sent without an id.
     pub card_seq: u64,

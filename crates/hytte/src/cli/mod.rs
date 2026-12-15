@@ -160,6 +160,16 @@ fn request_reply(line: &str, secs: u64) -> Option<String> {
         .filter(|r| !r.trim().is_empty())
 }
 
+/// The daemon keeps the connection open while the card is queued and while it is on screen.
+fn wait_for_card(line: &str) -> Option<String> {
+    use std::io::{BufRead, BufReader};
+    let mut pipe = open_pipe(true).ok()?;
+    pipe.write_all(line.as_bytes()).ok()?;
+    let mut reply = String::new();
+    BufReader::new(pipe).read_line(&mut reply).ok()?;
+    (!reply.trim().is_empty()).then_some(reply)
+}
+
 /// This same exe with no arguments (the pill), started detached; waits briefly for its pipe.
 /// Only `hytte run` does this (shell hooks must stay instant and never spawn GUIs).
 #[cfg(windows)]
@@ -319,8 +329,7 @@ fn cmd_card(args: &[String]) {
     let Ok(line) = c.to_line() else {
         std::process::exit(2)
     };
-    let secs = c.ttl.unwrap_or(CARD_WAIT_TTL) as u64 + hytte_proto::CARD_QUEUE_SECS + 10;
-    let pressed = request_reply(&line, secs)
+    let pressed = wait_for_card(&line)
         .and_then(|r| serde_json::from_str::<hytte_proto::Pressed>(r.trim()).ok());
     match pressed {
         Some(p) => println!("{}", p.pressed),
@@ -907,8 +916,7 @@ impl mcp::Backend for McpIo {
     }
     fn ask(&self, c: &hytte_proto::Cmd) -> Option<String> {
         let line = c.to_line().ok()?;
-        let secs = c.ttl.unwrap_or(CARD_WAIT_TTL) as u64 + hytte_proto::CARD_QUEUE_SECS + 10;
-        request_reply(&line, secs)
+        wait_for_card(&line)
             .and_then(|r| serde_json::from_str::<hytte_proto::Pressed>(r.trim()).ok())
             .map(|p| p.pressed)
     }

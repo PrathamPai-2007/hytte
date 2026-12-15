@@ -663,6 +663,7 @@ fn settings_window_snapshots() {
             open: 1.0,
             toast: None,
             query: "",
+            packs: None,
             capture: None,
         };
         let mut hits = vec![];
@@ -693,6 +694,7 @@ fn settings_window_snapshots() {
         open: 1.0,
         toast: Some(("In config.toml, under [general], set quiet_hours to your times as \"HH:MM-HH:MM\" (24-hour clock, may wrap past midnight), for example \"22:30-06:00\". Save the file and it applies.", 1.0)),
         query: "",
+            packs: None,
         capture: None,
     };
     let mut hits = vec![];
@@ -735,6 +737,7 @@ fn settings_window_snapshots() {
     let mut r = Renderer::offscreen_sized(w, h, sc).unwrap();
     let view = SettingsView {
         query: "hotkey",
+        packs: None,
         capture: Some("general.monitor_hotkey"),
         ..view
     };
@@ -775,6 +778,7 @@ fn settings_window_snapshots() {
             open: 1.0,
             toast: None,
             query,
+            packs: None,
             capture: None,
         };
         let mut hits = vec![];
@@ -1901,6 +1905,7 @@ fn script_snapshots() {
         open: 1.0,
         toast: None,
         query: "script",
+        packs: None,
         capture: None,
     };
     let mut hits = vec![];

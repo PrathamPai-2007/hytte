@@ -101,6 +101,8 @@ pub struct Chip {
     pub tone: Tone,
     /// Set when the chip is a script's live card.
     pub card: Option<Card>,
+    /// The sender is waiting for the human to press a button.
+    pub waited_on: bool,
 }
 
 impl Chip {
@@ -122,6 +124,7 @@ impl Chip {
             hold: CHIP_HOLD,
             tone: Tone::Done,
             card: None,
+            waited_on: false,
         }
     }
 
@@ -134,6 +137,7 @@ impl Chip {
     /// starts again (a progress card is "30 s of silence", not 30 s in all).
     fn apply_card(&mut self, c: &hytte_proto::Cmd, actions: &[String], now: Instant) {
         let Some(k) = self.card.as_mut() else { return };
+        self.waited_on |= c.wait;
         if let Some(t) = &c.title {
             k.title = t.trim().to_string();
         }
@@ -243,9 +247,16 @@ impl Model {
 
     /// Put `c` in line, most urgent first, first come first served within a level.
     fn enqueue(&mut self, c: Chip) {
+        if self.cards.len() >= MAX_WAITING && self.cards.iter().all(|k| k.waited_on) {
+            return;
+        }
         let at = self.queue_at(&c);
         self.cards.insert(at, c);
-        self.cards.truncate(MAX_WAITING);
+        if self.cards.len() > MAX_WAITING {
+            if let Some(i) = self.cards.iter().rposition(|k| !k.waited_on) {
+                self.cards.remove(i);
+            }
+        }
     }
 
     /// Show `c` now if the slot is free (and nothing more urgent waits), else let it wait its
@@ -272,7 +283,11 @@ impl Model {
     /// The result of something you just did: it takes the slot now, unless an update offer or
     /// an ask is on it. What it displaces waits at the front, except plain news.
     pub fn interrupt(&mut self, c: Chip, now: Instant) {
-        if self.chip.as_ref().is_some_and(|k| k.prio >= Prio::Update) {
+        if self
+            .chip
+            .as_ref()
+            .is_some_and(|k| k.waited_on || k.prio >= Prio::Update)
+        {
             return self.push_chip(c, now);
         }
         self.requeue_card();
@@ -340,7 +355,11 @@ impl Model {
     /// Something more urgent takes the chip: what is on it goes back to the front of the queue
     /// instead of being lost (plain news is not worth showing twice).
     pub fn requeue_card(&mut self) {
-        if self.chip.as_ref().is_some_and(|c| c.prio > Prio::Info) {
+        if self
+            .chip
+            .as_ref()
+            .is_some_and(|c| !c.waited_on && c.prio > Prio::Info)
+        {
             if let Some(c) = self.chip.take() {
                 self.cards.push_front(c);
             }

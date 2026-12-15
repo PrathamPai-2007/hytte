@@ -1,16 +1,16 @@
 {
-    "version": "1.11.1",
+    "version": "1.11.2",
     "description": "Lightweight dynamic notch for Windows 11: long-running commands, AI agents, dev servers, music and a file shelf in one small pill.",
     "homepage": "https://github.com/PrathamPai-2007/hytte",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/PrathamPai-2007/hytte/releases/download/v1.11.1/hytte-1.11.1-x64.zip",
-            "hash": "EDAD19E925D5FD90BB2E596E82A006FDE95306B2F3011B568AC130D1996192CB"
+            "url": "https://github.com/PrathamPai-2007/hytte/releases/download/v1.11.2/hytte-1.11.2-x64.zip",
+            "hash": "0000000000000000000000000000000000000000000000000000000000000000"
         },
         "arm64": {
-            "url": "https://github.com/PrathamPai-2007/hytte/releases/download/v1.11.1/hytte-1.11.1-arm64.zip",
-            "hash": "48078C57DEF11404C3F4241F0C4BE25FF2337102866C9AD3BEF23B29A06CE3D6"
+            "url": "https://github.com/PrathamPai-2007/hytte/releases/download/v1.11.2/hytte-1.11.2-arm64.zip",
+            "hash": "0000000000000000000000000000000000000000000000000000000000000000"
         }
     },
     "bin": "hytte.exe",

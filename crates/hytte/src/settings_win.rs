@@ -8,7 +8,7 @@
 //! it up through its config watcher, exactly as if the file had been edited by hand.
 
 use crate::config::{self, Config, Val};
-use crate::render::{Action, Hit, Renderer, SettingsView};
+use crate::render::{Action, Hit, PackBrowser, Renderer, SettingsView};
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 use windows::core::w;
@@ -24,6 +24,16 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const T_ANIM: usize = 1;
+const WM_PACK_RESULT: u32 = WM_APP + 1;
+
+enum PackResult {
+    Index(
+        Vec<crate::registry::Entry>,
+        std::collections::HashSet<String>,
+    ),
+    Detail(String),
+    Installed(String),
+}
 /// How long a note stays over the page.
 const TOAST_SECS: f32 = 10.0;
 
@@ -93,6 +103,8 @@ struct State {
     toast: Option<(String, Instant)>,
     /// What was typed to filter the rows.
     query: String,
+    packs: PackBrowser,
+    pack_result: Option<std::sync::mpsc::Receiver<Result<PackResult, String>>>,
     /// The hotkey setting waiting for a key combination (a click on its row starts it).
     capture: Option<&'static str>,
 }
@@ -213,6 +225,8 @@ pub fn open(cfg: &Config) {
                 last_scroll: now - Duration::from_secs(10),
                 toast: None,
                 query: String::new(),
+                packs: PackBrowser::default(),
+                pack_result: None,
                 capture: None,
             })
         });
@@ -315,6 +329,7 @@ fn redraw(s: &mut State, hwnd: HWND) {
         open: (now.duration_since(s.opened).as_secs_f32() / 0.5).min(1.0),
         toast,
         query: &s.query,
+        packs: Some(&s.packs),
         capture: s.capture,
     };
     let out = s.rend.draw_settings_window(&s.cfg, &view, &mut s.hits);
@@ -338,6 +353,79 @@ fn redraw(s: &mut State, hwnd: HWND) {
             let _ = KillTimer(Some(hwnd), T_ANIM);
         }
     }
+}
+
+fn pack_request(s: &mut State, hwnd: HWND, action: Action) {
+    use crate::registry;
+    if s.packs.busy {
+        return;
+    }
+    if let Action::PackInfo(name) = &action {
+        if s.packs.selected.as_ref() == Some(name) {
+            s.packs.selected = None;
+            s.packs.detail = None;
+            s.packs.status = None;
+            return;
+        }
+        s.packs.selected = Some(name.clone());
+        s.packs.detail = None;
+    }
+    s.packs.status = Some(
+        match action {
+            Action::BrowsePacks => "Loading pane packs…",
+            Action::PackInfo(_) => "Loading pack details…",
+            Action::InstallPack(_) => "Installing pack…",
+            _ => return,
+        }
+        .into(),
+    );
+    s.packs.busy = true;
+    let (tx, rx) = std::sync::mpsc::channel();
+    s.pack_result = Some(rx);
+    let index = s.packs.index.clone();
+    let window = hwnd.0 as usize;
+    std::thread::spawn(move || {
+        crate::proc::eco_thread();
+        let src = registry::source_from(None);
+        let result = match (action, index) {
+            (Action::BrowsePacks, _) => registry::load_index(&*src).map(|index| {
+                let installed = index
+                    .iter()
+                    .filter(|entry| {
+                        crate::packs::dir()
+                            .join(&entry.name)
+                            .join("pane.toml")
+                            .is_file()
+                    })
+                    .map(|entry| entry.name.clone())
+                    .collect();
+                PackResult::Index(index, installed)
+            }),
+            (Action::PackInfo(name), Some(index)) => {
+                registry::info(&*src, &index, &name).map(PackResult::Detail)
+            }
+            (Action::InstallPack(name), Some(index)) => registry::install(
+                &*src,
+                &index,
+                &crate::packs::dir(),
+                &name,
+                env!("CARGO_PKG_VERSION"),
+                &crate::packs::forget_answer,
+            )
+            .map(|_| PackResult::Installed(name)),
+            _ => Err("Open the pane pack list first.".into()),
+        };
+        if tx.send(result).is_ok() {
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(window as *mut _)),
+                    WM_PACK_RESULT,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        }
+    });
 }
 
 fn hit_at(s: &State) -> Option<&Hit> {
@@ -461,6 +549,36 @@ fn set(s: &mut State, key: &'static str, v: Val) {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
+        WM_PACK_RESULT => {
+            with(
+                |s, hwnd| {
+                    let Some(result) = s.pack_result.as_ref().and_then(|rx| rx.try_recv().ok())
+                    else {
+                        return;
+                    };
+                    s.pack_result = None;
+                    s.packs.busy = false;
+                    s.packs.status = None;
+                    match result {
+                        Ok(PackResult::Index(index, installed)) => {
+                            s.packs.index = Some(std::sync::Arc::new(index));
+                            s.packs.installed = installed;
+                        }
+                        Ok(PackResult::Detail(detail)) => s.packs.detail = Some(detail),
+                        Ok(PackResult::Installed(name)) => {
+                            s.packs.installed.insert(name);
+                            s.packs.status = Some(
+                                "Installed. Review the Run card on the pill to enable it.".into(),
+                            );
+                        }
+                        Err(err) => s.packs.status = Some(err),
+                    }
+                    redraw(s, hwnd);
+                },
+                hwnd,
+            );
+            return LRESULT(0);
+        }
         WM_ERASEBKGND => return LRESULT(1),
         WM_PAINT => {
             with(redraw, hwnd);
@@ -613,6 +731,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                                 open_config(&s.cfg);
                             }
                             Action::OpenManual => open_manual(),
+                            Action::BrowsePacks | Action::PackInfo(_) | Action::InstallPack(_) => {
+                                pack_request(s, hwnd, a);
+                            }
                             Action::ToggleMore(card) => s.rend.toggle_more(card),
                             Action::PaneMove(k, dir) => {
                                 let order = crate::ui_state::move_pane(&s.cfg.panes.order, k, dir);

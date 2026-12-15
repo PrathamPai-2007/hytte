@@ -166,7 +166,7 @@ impl Ui {
                 crate::logging::line(&format!("rerun failed: {e}"));
                 let mut c = Chip::new(format!("Couldn't rerun it: {e}"), Instant::now());
                 c.tone = crate::ui_state::Tone::Warn;
-                self.model.chip = Some(c);
+                self.model.interrupt(c, Instant::now());
             }
         }
     }

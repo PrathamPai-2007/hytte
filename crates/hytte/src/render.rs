@@ -64,6 +64,9 @@ const HOT_ZONE_H: f32 = 40.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
+    BrowsePacks,
+    PackInfo(String),
+    InstallPack(String),
     DismissTask(String),
     CopyText(String),
     OpenPath(PathBuf),
@@ -219,6 +222,23 @@ pub enum Action {
 }
 
 /// What the big settings window tells the renderer about the pointer and the scroll.
+#[derive(Default)]
+pub struct PackBrowser {
+    pub index: Option<std::sync::Arc<Vec<crate::registry::Entry>>>,
+    pub selected: Option<String>,
+    pub detail: Option<String>,
+    pub status: Option<String>,
+    pub busy: bool,
+    pub installed: std::collections::HashSet<String>,
+}
+
+impl PackBrowser {
+    fn matches(entry: &crate::registry::Entry, query: &str) -> bool {
+        entry.name.contains(query) || entry.description.to_lowercase().contains(query)
+    }
+}
+
+/// What the big settings window tells the renderer about the pointer and the scroll.
 pub struct SettingsView<'a> {
     /// Pointer in client logical px.
     pub mouse: Option<(f32, f32)>,
@@ -236,6 +256,7 @@ pub struct SettingsView<'a> {
     pub toast: Option<(&'a str, f32)>,
     /// What was typed in the search field (rows and sections not matching it are hidden).
     pub query: &'a str,
+    pub packs: Option<&'a PackBrowser>,
     /// The hotkey setting waiting for a key combination, if any.
     pub capture: Option<&'static str>,
 }
@@ -976,6 +997,14 @@ impl Renderer {
             }
         }
         let q = view.query.trim().to_lowercase();
+        let show_packs = view.packs.is_some_and(|packs| {
+            q.is_empty()
+                || "panes pane packs browse store".contains(&q)
+                || packs
+                    .index
+                    .as_ref()
+                    .is_some_and(|index| index.iter().any(|e| PackBrowser::matches(e, &q)))
+        });
         if !q.is_empty() {
             for s in &mut sections {
                 if !s.name.to_lowercase().contains(&q) {
@@ -995,7 +1024,7 @@ impl Renderer {
                     s.groups.retain(|_| *k.next().unwrap_or(&false));
                 }
             }
-            sections.retain(|s| !s.rows.is_empty());
+            sections.retain(|s| !s.rows.is_empty() || (s.name == "Panes" && show_packs));
         }
         let searching = !q.is_empty();
         let names: Vec<&str> = sections.iter().map(|s| s.name).collect();
@@ -1086,6 +1115,7 @@ impl Renderer {
                     Head(&'static str),
                     Row(Row),
                     More(usize, bool, bool),
+                    Packs,
                 }
                 let name = sec.name;
                 let open = searching || self.more_open.borrow().contains(&name);
@@ -1111,12 +1141,20 @@ impl Renderer {
                 if rare > 0 && !searching {
                     items.push(Item::More(rare, open, changed));
                 }
-                let height = |it: &Item| {
-                    if matches!(it, Item::Head(_)) {
-                        HEAD_H
-                    } else {
-                        ROW
-                    }
+                if name == "Panes" && show_packs {
+                    items.push(Item::Head("Pane packs"));
+                    items.push(Item::Packs);
+                }
+                let pack_rows = view
+                    .packs
+                    .filter(|_| name == "Panes" && show_packs)
+                    .map(|packs| self.pack_rows(packs, &q, cw));
+                let height = |it: &Item| match it {
+                    Item::Head(_) => HEAD_H,
+                    Item::Packs => pack_rows
+                        .as_ref()
+                        .map_or(0.0, |rows| rows.iter().map(|row| row.height).sum()),
+                    _ => ROW,
                 };
                 let ch = items.iter().map(height).sum::<f32>() + 8.0;
                 self.fill_rr(0.0, top, cw, ch, 14.0, self.cc(fg, 0.045));
@@ -1154,6 +1192,11 @@ impl Renderer {
                                 .filter(|(at, _)| (at - row.at()).abs() > 0.004)
                                 .and_then(|(_, a)| a.clone());
                             self.setting_row(row, reset, ry + 2.0, cw, RESET_GUT);
+                        }
+                        Item::Packs => {
+                            if let Some(rows) = &pack_rows {
+                                self.draw_pack_rows(rows, ry, cw);
+                            }
                         }
                         Item::More(n, open, changed) => {
                             let hov = self.hit(0.0, ry, cw, ROW, Action::ToggleMore(name));

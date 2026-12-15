@@ -206,7 +206,112 @@ pub fn checks() -> Vec<Line> {
         },
         Err(_) => v.push(Line::ok("no config.toml (defaults in use)")),
     }
+    for pack in crate::packs::scan() {
+        check_pack(&pack, &mut v);
+    }
     v
+}
+
+fn check_pack(pack: &crate::packs::Pack, lines: &mut Vec<Line>) {
+    use crate::packs::State;
+    let name = &pack.folder;
+    match &pack.state {
+        State::Bad(reason) => {
+            lines.push(Line::fail(
+                format!("pane pack {name}: Bad ({reason})"),
+                format!("edit {}", pack.path.join("pane.toml").display()),
+            ));
+            return;
+        }
+        State::Pending => lines.push(Line::warn(
+            format!("pane pack {name}: waiting for Run"),
+            "review the command on the pill and choose Run to enable the pane",
+        )),
+        State::Ignored => lines.push(Line::ok(format!("pane pack {name}: ignored"))),
+        State::Approved => {}
+    }
+    if let Some(command) = missing_pack_command(pack) {
+        lines.push(Line::fail(
+            format!("pane pack {name}: command missing ({command})"),
+            format!(
+                "install the command on PATH or correct {}",
+                pack.path.join("pane.toml").display()
+            ),
+        ));
+    } else if pack.state == State::Approved {
+        lines.push(Line::ok(format!("pane pack {name}: approved")));
+    }
+}
+
+// Inspect literal commands only. Evaluating cmd expansions or shell expressions here could
+// run an unapproved pack. The runner uses cmd.exe with the pack folder as its working directory.
+fn missing_pack_command(pack: &crate::packs::Pack) -> Option<String> {
+    #[cfg(not(windows))]
+    {
+        let _ = pack;
+        None
+    }
+    #[cfg(windows)]
+    {
+        let command = pack.command.trim_start_matches('@').trim_start();
+        if command.contains(['%', '!', '^', '&', '|', '<', '>', '(', ')']) {
+            return None;
+        }
+        let words: Vec<_> = command
+            .split('"')
+            .enumerate()
+            .flat_map(|(i, part)| {
+                if i % 2 == 0 {
+                    part.split_whitespace().collect::<Vec<_>>()
+                } else {
+                    vec![part]
+                }
+            })
+            .collect();
+        let exe = *words.first()?;
+        let plain = exe.to_ascii_lowercase();
+        if [
+            "assoc", "break", "call", "cd", "chdir", "cls", "color", "copy", "date", "del", "dir",
+            "echo", "endlocal", "erase", "exit", "for", "ftype", "goto", "if", "md", "mkdir",
+            "mklink", "move", "path", "pause", "popd", "prompt", "pushd", "rd", "rem", "ren",
+            "rename", "rmdir", "set", "setlocal", "shift", "start", "time", "title", "type", "ver",
+            "verify", "vol",
+        ]
+        .contains(&plain.as_str())
+            || (plain.len() == 2 && plain.ends_with(':'))
+        {
+            return None;
+        }
+        let process_path = std::env::var_os("PATH").unwrap_or_default();
+        let extensions = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+        let found_at = |path: PathBuf| {
+            path.is_file()
+                || (path.extension().is_none()
+                    && extensions
+                        .split(';')
+                        .any(|ext| path.with_extension(ext.trim_start_matches('.')).is_file()))
+        };
+        let explicit = exe.contains(['/', '\\', ':']);
+        if !found_at(pack.path.join(exe))
+            && (explicit
+                || !std::env::split_paths(&process_path)
+                    .any(|dir| found_at(pack.path.join(dir).join(exe))))
+        {
+            return Some(exe.into());
+        }
+        if matches!(plain.trim_end_matches(".exe"), "powershell" | "pwsh") {
+            for args in words[1..].windows(2) {
+                if args[0].eq_ignore_ascii_case("-command") {
+                    break;
+                }
+                if args[0].eq_ignore_ascii_case("-file") {
+                    let file = args[1];
+                    return (file != "-" && !pack.path.join(file).is_file()).then(|| file.into());
+                }
+            }
+        }
+        None
+    }
 }
 
 pub fn run() {
