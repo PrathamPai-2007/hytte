@@ -258,6 +258,33 @@ fn a_result_interrupts_news_but_not_an_ask_or_an_update() {
 }
 
 #[test]
+fn a_waited_card_gets_its_full_hold_and_stays_over_notices() {
+    let queued = Instant::now();
+    let shown = queued + Duration::from_secs(301);
+    let mut m = Model::default();
+    let cmd = hytte_proto::Cmd {
+        cmd: "card".into(),
+        title: Some("Run the task?".into()),
+        buttons: vec!["Allow".into(), "Deny".into()],
+        ttl: Some(10),
+        wait: true,
+        ..Default::default()
+    };
+    let id = m.card(&cmd, queued);
+    m.expire(shown);
+    m.show_card(shown);
+    m.interrupt(Chip::new("A notice", shown), shown);
+    m.push_chip(chip_of("Download done", Prio::Alert, shown), shown);
+    let almost = shown + Duration::from_secs(9);
+    m.expire(almost);
+    assert_eq!(m.chip.as_ref().and_then(Chip::card_id), Some(id.as_str()));
+    m.expire(shown + Duration::from_secs(10));
+    assert!(!m.has_card(&id));
+    m.show_card(shown + Duration::from_secs(10));
+    assert_eq!(m.chip.unwrap().summary, "Download done");
+}
+
+#[test]
 fn a_chip_with_the_same_key_replaces_the_old_one() {
     let t0 = Instant::now();
     let mut m = Model::default();

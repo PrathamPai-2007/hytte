@@ -394,6 +394,10 @@ pub fn install(
         source: src.label(),
         files: e.files.iter().map(|f| f.path.clone()).collect(),
     };
+    // Reserve the folder after downloading. Settings and the CLI can install concurrently.
+    std::fs::create_dir_all(packs)
+        .map_err(|err| format!("couldn't create {}: {err}", packs.display()))?;
+    std::fs::create_dir(&dir).map_err(|err| format!("couldn't create {}: {err}", dir.display()))?;
     // Before the files land: the pill rescans when they do, and must find no old answer.
     forget(&e.name);
     if let Err(err) = write_files(&dir, &files, &m) {

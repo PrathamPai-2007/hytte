@@ -4,19 +4,21 @@ Hytte runs all day beside everything else, so idle cost matters more than peak s
 
 ## Budgets
 
-| Budget | Target | Last measured (release build, default settings, fresh data folder; rows marked 1.7.0 are from that release) |
+| Budget | Target | Last measured |
 |---|---|---|
-| Idle CPU, collapsed, nothing playing | about 0.2 % (limit < 1 %) | ≈ 0.26 % of one core (78 ms CPU in 30 s, after 45 s settling), 0.36 % with a Focus session running (109 ms); measured on 1.7.0 with every feature on, 120 stored notes, a skin and all three break reminders enabled |
-| Idle memory | under 25 MB (ceiling 100 MB) | ≈ 10.1 MB private bytes; working set ≈ 5.7 MB after the trim; 32 threads, ~404 handles (1.7.0, same setup) |
+| Idle CPU, collapsed, nothing playing | about 0.2 % (limit < 1 %) | 0.52–0.57 % of one core at 120 Hz. Below the CI limit and above the product target. |
+| Private memory, collapsed | under 25 MB (ceiling 100 MB) | 14.0–14.6 MiB idle and 19.6 MiB with one running task, at 120 Hz. |
 | Animation | Refresh rate during transitions only | vsync-paced; parks when settled |
-| UI-thread frame time (`cost_us`) | p99 under 40 % of a refresh period | p50 ≈ 0.75 ms, p99 ≈ 1.0 ms with a spinner on a collapsed pill; p50 ≈ 1.2 ms, p99 ≈ 1.7 ms while a spring moves (60 Hz, WARP) |
-| CPU with a running task, collapsed | low single digits | ≈ 5.5 % of one core at 30 fps (1.9.0: 14.6 %) |
-| CPU with a running task, open | | ≈ 18 % at 60 fps (1.9.0: 27 % at 30 fps) |
-| Missed frames while a spring moves | at most 2 per 240 | 0 (1.9.0: 4 to 7, the change from the ambient sleep to vblank pacing) |
+| UI-thread frame time (`cost_us`) | p99 under 40 % of a refresh period | At 120 Hz with one collapsed task, p50 1.17 ms and p99 1.46–1.75 ms. Historical spring transitions at 60 Hz measured p50 ≈ 1.2 ms and p99 ≈ 1.7 ms. |
+| CPU with a running task, collapsed | low single digits | 7.8–10.3 % of one core at 120 Hz with 30 fps ambient motion. The previous 60 Hz measurement was about 5.5 % at 30 fps. |
+| CPU with a running task, open | | Historical 60 Hz measurement of about 18 % of one core. |
+| Missed frames while a spring moves | at most 2 per 240 | Historical 60 Hz measurement of 0 after switching to vblank pacing. |
 
-The three rows above were measured at 60 Hz right after the background cache and the vblank pacing, before the later motion and look work (sliding rows, rolling digits, corners, the shadow). They are to be measured again on the final build at 120 Hz before the release.
+The 120 Hz values were measured on December 15, 2026, using a 1.11.1 development release build on Windows with a Ryzen 9 8945HS and Radeon 780M driving the display. Hytte used WARP and a fresh data folder with autostart, PATH setup, update checks and fullscreen hiding disabled. The test sampled the daemon's user plus kernel time over 30 s windows after 45 s of settling. One idle window with a burst of rendering was excluded and repeated. For the running-task samples, the pill stayed collapsed while `hytte run -- ping.exe -n 75 127.0.0.1` reported one task. CPU and private memory are for the daemon PID, excluding the wrapped command and CLI. Frame timings came from a separate `HYTTE_PERF=1` run. The historical spring and expanded-task rows predate the later motion and shadow work.
 
-`scripts/smoke.ps1` measures startup, idle CPU and private memory on the built exe and CI fails above the limits in `scripts/perf-baseline.json` ([section 13](13-testing-and-release.md#the-smoke-test-and-the-perf-gate)). Last measured on 1.9.3 with it: about 0.1 s to open the pipe, 0.2 to 0.5 % idle CPU, 17 MB private bytes (the table's 10 MB was 1.7.0's, before later features).
+Skipping the TCP table size query did not improve end-to-end idle CPU in these samples, so the experiment was reverted. Windows Performance Recorder could not start a CPU profile under the system's profiling policy. The cause of the idle overrun remains open.
+
+`scripts/smoke.ps1` measures startup, idle CPU and private memory on the built exe. CI uses the limits in `scripts/perf-baseline.json` ([section 13](13-testing-and-release.md#the-smoke-test-and-the-perf-gate)). The 1.9.3 smoke run measured about 0.1 s to open the pipe, 0.2–0.5 % of one core at idle, and 17 MiB of private memory. The historical 1.7.0 figure was 10.1 MiB of private memory after the working-set trim.
 
 Release builds use `lto = true` and `codegen-units = 1` (root `Cargo.toml`).
 

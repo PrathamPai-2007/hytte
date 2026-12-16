@@ -186,14 +186,12 @@ fn wait_for_press(
     ui_tx: &Sender<UiEvent>,
 ) {
     use windows::Win32::Storage::FileSystem::WriteFile;
-    let ttl = cmd.ttl.unwrap_or(hytte_proto::CARD_TTL_SECS) as u64;
     let (reply, rx) = crossbeam_channel::bounded::<String>(1);
     if ui_tx.send(UiEvent::Cmd(cmd, Some(reply))).is_err() {
         return;
     }
     // The card's own end (expired, dismissed) drops the sender and ends the wait at once.
-    let cap = std::time::Duration::from_secs(ttl + hytte_proto::CARD_QUEUE_SECS);
-    let Ok(pressed) = rx.recv_timeout(cap) else {
+    let Ok(pressed) = rx.recv() else {
         return;
     };
     let Ok(mut line) = serde_json::to_string(&hytte_proto::Pressed { pressed }) else {

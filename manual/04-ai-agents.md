@@ -20,7 +20,9 @@ Your own settings are kept, and the original file is saved as `<file>.hytte-back
 | Cursor | working, done |
 | Copilot CLI | working, done |
 
-**Allow / Deny** needs a hook that fires only when the agent is about to ask you. Gemini CLI, Antigravity, Cursor and Copilot CLI don't have one (their hooks run on every tool call, and Cursor ignores an "allow" answer), so their prompts stay in the terminal.
+**Allow / Deny** is available for Claude Code, Codex and OpenCode. Gemini CLI, Antigravity and Copilot CLI keep approval prompts in the terminal.
+
+For Cursor, answer permission prompts in Cursor itself. Hytte uses Cursor's tool and stop hooks to show activity. Cursor's gating hooks run before tool calls, including calls Cursor would otherwise run without prompting. Their replies follow Cursor's own schema, and approval decisions can behave differently across execution modes. Hytte leaves Cursor's approval flow in place. See [Cursor support's explanation of hook approvals in Auto-review](https://forum.cursor.com/t/beforeshellexecution-hook-returning-ask-is-ignored-in-auto-review-mode-honoured-in-allowlist-and-run-everything-3-21-16/173694).
 
 ## Agents inside WSL
 

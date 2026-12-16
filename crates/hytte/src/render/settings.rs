@@ -2,6 +2,106 @@
 
 use super::*;
 
+pub(super) struct PackRow {
+    text: String,
+    action: Option<Action>,
+    pub height: f32,
+}
+
+impl Renderer {
+    pub(super) fn pack_rows(&self, packs: &PackBrowser, query: &str, width: f32) -> Vec<PackRow> {
+        let button = |text: String, action| PackRow {
+            text,
+            action: Some(action),
+            height: 34.0,
+        };
+        let paragraph = |text: &str| PackRow {
+            text: text.into(),
+            action: None,
+            height: self.wrapped_h(text, width - 44.0) + 12.0,
+        };
+        let mut rows = Vec::new();
+        if let Some(status) = &packs.status {
+            rows.push(paragraph(status));
+        }
+        let Some(index) = &packs.index else {
+            if !packs.busy {
+                rows.push(button("Browse pane packs".into(), Action::BrowsePacks));
+            }
+            return rows;
+        };
+        let filter = !"panes pane packs browse store".contains(query);
+        for entry in index
+            .iter()
+            .filter(|e| !filter || PackBrowser::matches(e, query))
+        {
+            let installed = packs.installed.contains(&entry.name);
+            let name = if installed {
+                format!("{} {}  ·  Installed", entry.name, entry.version)
+            } else {
+                format!("{} {}", entry.name, entry.version)
+            };
+            let selected = packs.selected.as_deref() == Some(&entry.name);
+            if packs.busy {
+                rows.push(paragraph(&name));
+            } else {
+                rows.push(button(name, Action::PackInfo(entry.name.clone())));
+            }
+            if selected {
+                if let Some(detail) = &packs.detail {
+                    rows.push(paragraph(detail));
+                    if !packs.busy && !installed {
+                        rows.push(button(
+                            "Install".into(),
+                            Action::InstallPack(entry.name.clone()),
+                        ));
+                    }
+                }
+            }
+        }
+        if rows.is_empty() {
+            rows.push(paragraph("No pane packs match."));
+        }
+        rows
+    }
+
+    pub(super) fn draw_pack_rows(&self, rows: &[PackRow], mut y: f32, width: f32) {
+        for row in rows {
+            let interactive = if let Some(action) = &row.action {
+                let hovered = self.hit(0.0, y, width, row.height, action.clone());
+                if hovered {
+                    self.fill_rr(
+                        6.0,
+                        y + 2.0,
+                        width - 12.0,
+                        row.height - 4.0,
+                        10.0,
+                        self.cc(self.fg(), 0.06),
+                    );
+                }
+                true
+            } else {
+                false
+            };
+            let (format, color, inset) = if interactive {
+                (&self.f.body, self.accent.get(), 0.0)
+            } else {
+                (&self.f.wrap, self.fg(), 6.0)
+            };
+            self.text(
+                &row.text,
+                format,
+                22.0,
+                y + inset,
+                width - 44.0,
+                row.height - inset,
+                self.cc(color, 0.95),
+            );
+            y += row.height;
+        }
+    }
+}
+
 impl Renderer {
     /// `key`'s value eased towards `target`. The first sight of a key starts at the target, so
     /// nothing animates on open.

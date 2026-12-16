@@ -2,6 +2,16 @@
 
 What changed in each version, newest first. Each version ends with a short note for people who change Hytte.
 
+## 1.11.2
+
+- **Browse pane packs in Settings.** Go to **Panes**, open the store, and use Settings search to find a pack. Review its details and install it, then choose **Run** on the pill to enable it.
+- **Diagnose a blank pane.** `hytte doctor` reports invalid pack manifests, packs waiting for Run, and missing commands.
+- **Reply cards stay visible.** Downloads and notices wait behind a card that needs your answer. A queued card's timeout starts when it reaches the pill.
+- **Update cleanup retries.** Hytte can remove the previous executable after Windows releases it.
+- **Dependency fixes.** The release includes `serde_json` 1.0.157 with the RustSec fixes identified by CI.
+
+The [120 Hz measurements](12-performance.md#budgets) confirm that private memory stayed below 25 MB. Idle CPU stayed below the CI limit and above the product target.
+
 ## 1.11.1
 
 - **Patch release.** Shelf staging tests now use isolated temporary stores, and task updates avoid a redundant agent-state clone. No user-facing configuration or protocol changes.
