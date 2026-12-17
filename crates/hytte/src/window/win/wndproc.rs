@@ -212,7 +212,8 @@ pub(super) unsafe extern "system" fn wndproc(
             with_ui(|ui| {
                 ui.set_mouse_client(lparam);
                 let placing = ui.place_press();
-                ui.pressed = ui.hit_at().is_some();
+                ui.pressed_action = ui.hit_at().map(|hit| hit.action.clone());
+                ui.pressed = ui.pressed_action.is_some();
                 if ui.pressed {
                     ui.press_at = Some(Instant::now());
                 }
@@ -226,7 +227,7 @@ pub(super) unsafe extern "system" fn wndproc(
                     .filter(|h| {
                         matches!(
                             h.action,
-                            Action::Volume | Action::Seek | Action::AppVolume(_) | Action::Opacity
+                            Action::Volume | Action::Seek | Action::AppVolume(_) | Action::Opacity | Action::Brightness
                         )
                     })
                     .map(|h| (h.action.clone(), h.rect.0, h.rect.2));
@@ -245,12 +246,18 @@ pub(super) unsafe extern "system" fn wndproc(
         WM_CAPTURECHANGED => {
             // Capture taken away mid-drag (Alt+Tab, a dialog): the drag is over.
             with_ui(|ui| {
+                if ui.scrubbing(&Action::Brightness) {
+                    ui.cancel_brightness_preview();
+                }
                 ui.scrub = None;
+                ui.pressed = false;
+                ui.pressed_action = None;
                 ui.place_end(false);
             });
         }
         WM_LBUTTONUP => {
             with_ui(|ui| {
+                let pressed = ui.pressed_action.take();
                 // A drag ends where the pill was let go; it is not a click.
                 if ui.place_end(true) {
                     ui.pressed = false;
@@ -277,7 +284,9 @@ pub(super) unsafe extern "system" fn wndproc(
                         ui.run_action(hwnd, Action::Set("general.pill_opacity", crate::config::Val::F(v)));
                         return;
                     }
-                    if ui.scrubbing(&Action::Seek) {
+                    if ui.scrubbing(&Action::Brightness) {
+                        ui.commit_brightness();
+                    } else if ui.scrubbing(&Action::Seek) {
                         if let Some(md) = &ui.model.media {
                             crate::media::control(crate::media::Cmd::Seek(md.pos_ms));
                         }
@@ -297,7 +306,7 @@ pub(super) unsafe extern "system" fn wndproc(
                     ui.open_hover();
                     return;
                 }
-                if let Some(a) = ui.hit_at().map(|h| h.action.clone()) {
+                if let Some(a) = pressed.filter(|a| ui.hit_at().is_some_and(|hit| &hit.action == a)) {
                     ui.run_action(hwnd, a);
                 }
             });
@@ -372,6 +381,9 @@ pub(super) unsafe extern "system" fn wndproc(
                     // unless it is a game.
                     ui.follow_monitor();
                     ui.evaluate_fullscreen(hwnd);
+                    if ui.monitor_follow_pending && ui.follow_monitor() {
+                        ui.evaluate_fullscreen(hwnd);
+                    }
                     if !ui.gaming {
                         reassert_topmost(hwnd);
                     }
@@ -388,6 +400,8 @@ pub(super) unsafe extern "system" fn wndproc(
                 with_ui(|ui| ui.toggle_ask(hwnd));
             } else if wparam.0 as i32 == NOTE_HOTKEY_ID {
                 with_ui(|ui| ui.toggle_note(hwnd));
+            } else if wparam.0 as i32 == SEARCH_HOTKEY_ID {
+                with_ui(|ui| ui.toggle_search(hwnd));
             } else {
                 with_ui(|ui| ui.toggle_keyboard(hwnd));
             }
@@ -427,6 +441,9 @@ pub(super) unsafe extern "system" fn wndproc(
         }
         WM_DISPLAYCHANGE | WM_DPICHANGED => {
             with_ui(|ui| {
+                if msg == WM_DISPLAYCHANGE {
+                    ui.invalidate_brightness();
+                }
                 ui.refresh_monitor();
                 ui.kick();
             });

@@ -116,6 +116,9 @@ impl Ui {
     }
 
     pub(super) fn start_timer(&mut self, kind: crate::timer::TimerKind, minutes: u32) {
+        if kind == crate::timer::TimerKind::Focus {
+            self.model.inbox.focus_start = Some(Instant::now());
+        }
         let t = crate::timer::Timer::start(kind, minutes, crate::timer::now_ms());
         crate::timer::save(Some(&t));
         self.model.timer = Some(t);
@@ -135,6 +138,11 @@ impl Ui {
         self.model.timer_panel = false;
         self.model.close_media_extras();
         self.model.selected = Some(p);
+        if p == Panel::Inbox {
+            self.model.inbox.unread = false;
+            self.model.inbox.first = 0;
+            self.model.inbox.focus_only = false;
+        }
         match p {
             Panel::Tasks => crate::ports::request_refresh(),
             Panel::Power => self.model.power = crate::power::read().or(self.model.power),
@@ -160,6 +168,14 @@ impl Ui {
                 self.model.media_stamp = Some(Instant::now());
             }
             self.kick();
+            return;
+        }
+        if what == Action::Brightness {
+            if self.model.brightness.is_some() {
+                let fraction = ((mx - l - 5.0) / (r - l - 10.0)).clamp(0.0, 1.0);
+                self.model.brightness = Some((100.0 * fraction).round() as u8);
+                self.kick();
+            }
             return;
         }
         let f = ((mx - l - 6.0) / (r - l - 12.0)).clamp(0.0, 1.0);
@@ -236,6 +252,13 @@ impl Ui {
         self.wheel -= steps * 120;
         // Over an answer, the wheel scrolls it (when it has more than the box shows).
         if self.reply_wheel(steps) {
+            return;
+        }
+        if self
+            .hit_at()
+            .is_some_and(|hit| hit.action == Action::Brightness)
+        {
+            self.nudge_brightness(steps);
             return;
         }
         // Over the volume bar or the sound tile, the wheel is the volume (2% a notch, as
@@ -360,6 +383,7 @@ impl Ui {
         let g = &self.cfg.general;
         if g.remember_panel && g.start_panel == "last" {
             match self.model.selected {
+                Some(Panel::Search | Panel::Projects) => {}
                 Some(p) => {
                     let _ = std::fs::write(panel_file(), p.saved_name());
                 }

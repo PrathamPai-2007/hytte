@@ -313,7 +313,7 @@ impl Model {
     /// owned by a pane that is on. A coding agent belongs to Coding agents, or to Terminal tasks
     /// when that one is off; a command belongs to Terminal tasks. With both off, neither shows.
     /// Downloads have their own switch (`downloads.enabled`).
-    pub(super) fn visible(&self, t: &TaskView) -> bool {
+    pub(crate) fn visible(&self, t: &TaskView) -> bool {
         let owned = match t.source.as_str() {
             "agent" => self.panes.agents || self.panes.tasks,
             "run" | "shell" => self.panes.tasks,

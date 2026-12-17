@@ -6,9 +6,13 @@ use super::*;
 impl Ui {
     pub(super) fn handle_events(&mut self, hwnd: HWND) {
         let now = Instant::now();
+        if self.model.holding() {
+            self.model.inbox.focus_start.get_or_insert(now);
+        }
         let events: Vec<UiEvent> = std::mem::take(&mut *self.shared.pending.lock().unwrap());
         for e in events {
             match e {
+                UiEvent::Brightness(seq, reading) => self.receive_brightness(seq, reading),
                 UiEvent::Task(mut u) => {
                     // The pane a row lives in is known only once it is in the model.
                     let mut peek_for_input = None;
@@ -51,22 +55,33 @@ impl Ui {
                     }
                     let finished = match &u {
                         crate::tasks::TaskUpdate::Upsert(s)
-                            if matches!(
+                            // DownloadDone records the file and counts it in the focus recap.
+                            if s.source != "download" && matches!(
                                 s.event,
                                 hytte_proto::TaskEvent::Done | hytte_proto::TaskEvent::Failed
-                            ) =>
+                            ) && !self
+                                .model
+                                .tasks
+                                .iter()
+                                .any(|t| t.id == s.task_id && t.event == s.event) =>
                         {
                             Some((s.task_id.clone(), s.event == hytte_proto::TaskEvent::Failed))
                         }
                         _ => None,
                     };
                     self.model.apply_task(u, now);
+                    if peek_for_input.is_some()
+                        && agent_row
+                        && (self.model.panes.tasks || self.model.panes.agents)
+                    {
+                        self.model.inbox.unread = true;
+                    }
                     let pane = if agent_row {
                         self.model.agent_panel()
                     } else {
                         Panel::Tasks
                     };
-                    if let Some(until) = peek_for_input {
+                    if let Some(until) = peek_for_input.filter(|_| !self.model.browsing) {
                         self.model.peek(pane, until);
                     }
                     // Open the pill on the result, unless the task was hidden (a short
@@ -74,8 +89,9 @@ impl Ui {
                     let secs = self.cfg.general.finish_peek_secs;
                     let shown = finished
                         .as_ref()
-                        .is_some_and(|(id, _)| self.model.tasks.iter().any(|t| &t.id == id));
-                    if let (true, Some((_, failed))) = (shown, &finished) {
+                        .is_some_and(|(id, _)| self.model.inbox_task(id).is_some());
+                    if let (true, Some((id, failed))) = (shown, &finished) {
+                        self.model.task_outcome(id, now);
                         if self.model.holding() {
                             // A Focus session: counted, told when it ends.
                             if *failed {
@@ -83,7 +99,7 @@ impl Ui {
                             } else {
                                 self.model.held.done += 1;
                             }
-                        } else if secs > 0 {
+                        } else if secs > 0 && !self.model.browsing {
                             self.model.peek(pane, now + Duration::from_secs(secs));
                         }
                     }
@@ -96,13 +112,15 @@ impl Ui {
                     self.cfg.calendar.lead_min as i64 * 60_000,
                     now,
                 ),
-                UiEvent::DownloadDone { .. } if self.model.holding() => {
+                UiEvent::DownloadDone { name, path } if self.model.holding() => {
                     if self.cfg.downloads.enabled {
+                        self.model.download_outcome(&name, &path, now);
                         self.model.held.downloads += 1;
                     }
                 }
                 UiEvent::DownloadDone { name, path } => {
                     if self.cfg.downloads.enabled {
+                        self.model.download_outcome(&name, &path, now);
                         let mut c = Chip::new(format!("{name} finished downloading"), now);
                         c.prio = crate::ui_state::Prio::Alert;
                         c.key = Some(format!("download:{}", path.display()));
@@ -111,7 +129,19 @@ impl Ui {
                         self.model.push_chip(c, now);
                     }
                 }
-                UiEvent::Hog(_) if self.model.holding() => self.model.held.warnings += 1,
+                UiEvent::Hog(alert) if self.model.holding() => {
+                    self.model.held.warnings += 1;
+                    self.model.inbox.record(crate::ui_state::Outcome {
+                        key: crate::ui_state::OutcomeKey::ResourceWarning(
+                            alert.exe.to_ascii_lowercase(),
+                        ),
+                        text: alert.summary(),
+                        status: "Resource warning",
+                        tone: crate::ui_state::Tone::Warn,
+                        at: now,
+                        terminal: None,
+                    });
+                }
                 UiEvent::Hog(a) => {
                     // Never over another card (it waits its turn), and never for a process the
                     // user muted.
@@ -230,20 +260,38 @@ impl Ui {
                         self.model.push_chip(chip, now);
                     }
                 }
+                UiEvent::DropQr(item) => {
+                    if self.add_staged(vec![item], now) == 0 {
+                        let mut chip = Chip::new("The Shelf is full", now);
+                        chip.prio = crate::ui_state::Prio::Card;
+                        chip.tone = crate::ui_state::Tone::Warn;
+                        self.model.interrupt(chip, now);
+                    }
+                }
                 UiEvent::DropDone(r) => {
                     self.anim.squash();
                     self.model.interrupt(
                         Chip {
                             open: r.open,
                             copy: r.copy,
+                            prio: crate::ui_state::Prio::Card,
                             ..Chip::new(r.summary, now)
                         },
                         now,
                     );
                 }
                 UiEvent::SetClipboard(s) => set_clipboard(hwnd, &s),
-                UiEvent::DragEnter => self.model.drop_over = true,
-                UiEvent::DragLeave => self.model.drop_over = false,
+                UiEvent::DragEnter(kind) => {
+                    self.model.drop_over = true;
+                    self.model.drop_kind = kind;
+                    self.model.drop_hover = None;
+                }
+                UiEvent::DragHover(op) => self.model.drop_hover = op,
+                UiEvent::DragLeave => {
+                    self.model.drop_over = false;
+                    self.model.drop_kind = crate::drop::DropKind::Keep;
+                    self.model.drop_hover = None;
+                }
                 UiEvent::Config(cfg) => self.apply_config(*cfg),
                 UiEvent::ConfigProblem(msg) => {
                     let mut c = Chip::new(msg, now);
@@ -325,10 +373,33 @@ impl Ui {
                 }
                 // Nowhere to show it: dropping `reply` sends the agent to its terminal prompt now.
                 UiEvent::Ask { .. } if self.paused || self.gaming => {}
-                UiEvent::Ask { id, summary, reply } => {
+                UiEvent::Ask {
+                    id,
+                    summary,
+                    pid,
+                    reply,
+                } => {
                     // Urgent: it takes the chip over; a second agent's ask queues behind.
                     self.model.log_event("agent_ask", "", &summary);
-                    self.asks.push_back((id, summary, now, reply));
+                    let terminal = pid.and_then(|pid| {
+                        let mut matches = self
+                            .model
+                            .tasks
+                            .iter()
+                            .filter(|t| t.is_agent() && t.pid == Some(pid));
+                        let task = matches.next()?;
+                        matches
+                            .next()
+                            .is_none()
+                            .then(|| (task.id.clone(), task.started))
+                    });
+                    self.asks.push_back(super::actions::PendingAsk {
+                        id,
+                        summary,
+                        arrival: now,
+                        terminal,
+                        reply,
+                    });
                     self.show_ask(now);
                     if self.cfg.agent.sound && !self.quiet() {
                         unsafe {
@@ -350,6 +421,7 @@ impl Ui {
         let hotkey_changed = new.general.hotkey != self.cfg.general.hotkey
             || new.general.monitor_hotkey != self.cfg.general.monitor_hotkey
             || new.general.note_hotkey != self.cfg.general.note_hotkey
+            || new.general.search_hotkey != self.cfg.general.search_hotkey
             || new.ai.hotkey != self.cfg.ai.hotkey;
         if new.general.hide_from_capture != self.cfg.general.hide_from_capture {
             set_capture_hidden(

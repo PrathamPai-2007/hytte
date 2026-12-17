@@ -1,6 +1,6 @@
 # 2. The pill
 
-Hytte never takes keyboard focus on its own, so it won't interrupt your typing. The one exception is when you click a text field (Notes, To-do, the weather search) or press the Notes hotkey: then you can type, and **Esc** (or a click elsewhere) hands focus back to the window you were in.
+Hytte takes keyboard focus when you open it with a keyboard shortcut or click a text field. **Esc** takes you back to your previous window. While you work in an open pane, ordinary results go to the Inbox and leave your pane in place. Live approvals and timer alarms can still appear.
 
 ## Opening and closing
 
@@ -27,6 +27,12 @@ The icons along the bottom switch between panes. Only panes with something to sh
 To switch panes, click an icon, swipe sideways on a touchpad, or turn the mouse wheel over the pill. A sideways swipe on the closed pill peeks at the next pane for three seconds.
 
 Right-clicking the pill opens the timer card.
+
+## Inbox, Projects and Search
+
+- **Inbox** on Home shows waiting agents, failed and finished tasks, and finished downloads from this session. Use the row buttons to return to the terminal, copy an error, rerun a task, or open or shelve a download when the action is available. The focus recap opens the same view filtered to that session.
+- **Projects** on Home groups tasks and agents with a known working folder and shows dev servers linked to those tasks. Choose **New project** to keep any folder here, or run a command from it with `hytte run -- <command>`; configured coding-agent hooks are grouped automatically. When no projects exist, type **Create project** in Search Hytte to start. Use **Attach** to link a kept note or a file on the Shelf.
+- **Search Hytte** opens a keyboard palette. Try `25m focus`, `mute mic`, `open 3000`, or `last error`. Use Up and Down to select a result and Enter to open it. Pinned shortcuts appear when the search box is empty. Set a global shortcut in **Settings → Hotkeys → Search Hytte**.
 
 ## What the pill is telling you
 
@@ -56,6 +62,8 @@ Right-clicking the pill opens the timer card.
 | <img src="../docs/img/idle.png" width="200"> | <img src="../docs/img/home.png" width="200"> | <img src="../docs/img/media.png" width="200"> | <img src="../docs/img/timer.png" width="200"> |
 
 ## Moving the pill sideways
+
+Set **Show the pill on screen** to **With app** in Settings to follow your work between displays. The pill stays put while you use it, keep it pinned or drag a file onto it. Its placement on each display is remembered.
 
 By default the pill hangs in the middle of the top of your screen. To put it somewhere else, **press on its top edge** (the first few pixels, above anything you can click) and **drag left or right**. Once you've moved a few pixels the pill's contents give way to a card that says what to do:
 

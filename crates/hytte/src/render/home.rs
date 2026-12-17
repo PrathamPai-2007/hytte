@@ -3,15 +3,13 @@
 use super::*;
 
 impl Renderer {
-    /// Quick controls: microphone, sound, keep awake and the timer as tiles, the speaker
-    /// volume as a bar under them.
+    /// Quick controls, output volume and shortcuts to the workflow panes.
     pub(super) fn exp_home(&self, fr: &Frame, w: f32, _h: f32) {
         use crate::ui_state::Awake;
         let m = fr.model;
-        let now = fr.now;
-        let (gap, y, th) = (8.0, 12.0, 62.0);
-        let tw = (w - 32.0 - gap * 3.0) / 4.0;
-        let x = |i: f32| 16.0 + i * (tw + gap);
+        let (gap, y, height) = (8.0, 12.0, 54.0);
+        let tile_width = (w - 32.0 - gap * 3.0) / 4.0;
+        let x = |i: f32| 16.0 + i * (tile_width + gap);
         let (mic_icon, mic_sub, mic_on) = if m.mic_muted {
             ('\u{F781}', "Muted", Some(RED))
         } else if m.mic {
@@ -22,63 +20,49 @@ impl Renderer {
         self.tile(
             x(0.0),
             y,
-            tw,
-            th,
+            tile_width,
+            height,
             mic_icon,
             "Mic",
             mic_sub,
             mic_on,
             Action::ToggleMic,
         );
-        let (snd_icon, snd_sub, snd_on) = match m.speaker {
-            Some((_, true)) => ('\u{E74F}', "Muted".to_string(), Some(AMBER)),
-            Some((v, false)) => (volume_glyph(v), format!("{}%", (v * 100.0).round()), None),
-            None => ('\u{E74F}', "No output".to_string(), None),
+
+        let awake_sub = match m.awake {
+            Awake::Off => "Off".to_string(),
+            Awake::On => "On".to_string(),
+            Awake::Until(t) => {
+                let mins = t.saturating_duration_since(fr.now).as_secs().div_ceil(60);
+                format!("{mins} min")
+            }
         };
         self.group(1);
         self.tile(
             x(1.0),
             y,
-            tw,
-            th,
-            snd_icon,
-            "Sound",
-            &snd_sub,
-            snd_on,
-            Action::ToggleSpeaker,
+            tile_width,
+            height,
+            '\u{E890}',
+            "Awake",
+            &awake_sub,
+            m.awake.active(fr.now).then_some(ORANGE),
+            Action::CycleAwake,
         );
-        let awake_sub = match m.awake {
-            Awake::Off => "Off".to_string(),
-            Awake::On => "On".to_string(),
-            Awake::Until(t) => {
-                let mins = t.saturating_duration_since(now).as_secs().div_ceil(60);
-                format!("{mins} min")
-            }
+
+        let (timer_sub, timer_on) = match &m.timer {
+            Some(t) => (
+                crate::timer::fmt(t.remaining_ms(crate::timer::now_ms())),
+                Some(BLUE),
+            ),
+            None => (String::new(), None),
         };
-        let awake_on = m.awake.active(now).then_some(ORANGE);
         self.group(2);
         self.tile(
             x(2.0),
             y,
-            tw,
-            th,
-            '\u{E890}',
-            "Awake",
-            &awake_sub,
-            awake_on,
-            Action::CycleAwake,
-        );
-        let wall = crate::timer::now_ms();
-        let (timer_sub, timer_on) = match &m.timer {
-            Some(t) => (crate::timer::fmt(t.remaining_ms(wall)), Some(BLUE)),
-            None => ("Start".to_string(), None),
-        };
-        self.group(3);
-        self.tile(
-            x(3.0),
-            y,
-            tw,
-            th,
+            tile_width,
+            height,
             '\u{E916}',
             "Timer",
             &timer_sub,
@@ -86,80 +70,249 @@ impl Renderer {
             Action::OpenTimer,
         );
 
+        self.group(3);
+        self.tile(
+            x(3.0),
+            y,
+            tile_width,
+            height,
+            '\u{E721}',
+            "Search",
+            "",
+            None,
+            Action::OpenSearch,
+        );
+
         self.group(4);
-        // Volume bar: click to set, scroll to nudge. The per-app chevron and the settings
-        // gear sit at its end.
-        let (bx, by, bw, bh) = (16.0, y + th + 12.0, w - 32.0 - 76.0, 32.0);
-        let chev = if m.apps_open { '\u{E70E}' } else { '\u{E70D}' };
-        self.round_btn(
-            w - 68.0,
-            by + bh / 2.0,
-            16.0,
-            self.fg(),
-            Action::ToggleApps,
-            |cx, cy, c| self.glyph(chev, cx, cy, 14.0, c),
-        );
+        self.home_audio(m, w);
+        self.group(5);
+        self.home_brightness(m, w);
         if m.apps_open {
-            self.app_rows(m, by + bh + 8.0, w);
+            self.app_rows(m, 132.0, w);
         }
-        self.round_btn(
-            w - 32.0,
-            by + bh / 2.0,
-            16.0,
-            self.fg(),
-            Action::OpenConfig,
-            |cx, cy, c| self.glyph('\u{E713}', cx, cy, 16.0, c),
-        );
-        let hov = self.hit(bx, by, bw, bh, Action::Volume);
-        self.fill_rr(
-            bx,
-            by,
-            bw,
-            bh,
-            bh / 2.0,
-            self.cc(self.fg(), if hov { 0.10 } else { 0.06 }),
-        );
-        match m.speaker {
-            Some((vol, muted)) => {
-                // A wheel nudge or a change from elsewhere glides; a drag follows the pointer.
-                let shown = self.tw_drag(
-                    tween::key("volume", 0),
-                    vol.clamp(0.0, 1.0),
-                    hov && self.pressed.get(),
-                );
-                let fw = (bw * shown).max(bh);
-                let (fill, a) = if muted {
-                    (GRAY, 0.30)
+        self.group(6);
+        self.home_shortcuts(m, w, 136.0 + m.apps_h() as f32);
+    }
+
+    fn home_audio(&self, m: &Model, w: f32) {
+        let (y, cy) = (74.0, 89.0);
+        let (track_x, track_w) = (118.0, w - 219.0);
+        if let Some((volume, muted)) = m.speaker {
+            let icon = if muted {
+                '\u{E74F}'
+            } else {
+                volume_glyph(volume)
+            };
+            // Keep the same quiet icon treatment as Brightness while retaining a generous hit
+            // target. The amber mute glyph and dimmed track make the muted state explicit.
+            let (_, hover, _, saved) = self.press(16.0, y, 34.0, 30.0, Action::ToggleSpeaker);
+            self.glyph_s(
+                icon,
+                33.0,
+                cy,
+                if muted {
+                    self.cc(AMBER, 1.0)
                 } else {
-                    (self.fg(), 0.9)
-                };
-                self.fill_rr(bx, by, fw, bh, bh / 2.0, self.cc(fill, a));
-                let icon = if muted { '\u{E74F}' } else { volume_glyph(vol) };
-                let on_fill = if muted { self.fg() } else { self.ink() };
-                self.glyph(icon, bx + 17.0, by + bh / 2.0, 20.0, self.cc(on_fill, 0.9));
-                // Hovered: the exact level at the end of the bar (inside the fill when it
-                // reaches that far, so it takes the fill's ink).
-                if hov {
-                    let tx = bx + bw - 54.0;
-                    let ink = if fw > bw - 14.0 && !muted {
-                        self.ink()
-                    } else {
-                        self.fg()
-                    };
-                    let pct = format!("{}%", (vol * 100.0).round());
-                    self.text(&pct, &self.f.small_r, tx, by, 42.0, bh, self.cc(ink, 0.8));
-                }
-            }
-            None => {
-                self.text(
-                    "No output device",
-                    &self.f.small_c,
-                    bx,
-                    by,
-                    bw,
-                    bh,
-                    self.cc(GRAY, 0.9),
+                    self.cc(self.fg(), 0.8 + 0.2 * hover)
+                },
+            );
+            self.unpress(saved);
+            self.text(
+                "Volume",
+                &self.f.small_l,
+                55.0,
+                y,
+                58.0,
+                30.0,
+                self.cc(self.fg(), 0.9),
+            );
+            let hover = self.hit(track_x, y, track_w, 30.0, Action::Volume);
+            let fraction = self.tw_drag(
+                tween::key("volume", 0),
+                volume.clamp(0.0, 1.0),
+                hover && self.pressed.get(),
+            );
+            let accent = if muted { GRAY } else { self.accent.get() };
+            self.track(
+                track_x,
+                cy,
+                track_w,
+                fraction,
+                accent,
+                f32::from(hover),
+                1.0,
+            );
+            let percent = format!("{}%", (volume * 100.0).round());
+            self.text(
+                &percent,
+                &self.f.small_r,
+                w - 63.0,
+                y,
+                47.0,
+                30.0,
+                self.cc(self.fg(), 0.78),
+            );
+        } else {
+            self.glyph('\u{E74F}', 33.0, cy, 15.0, self.cc(self.fg(), 0.45));
+            self.text(
+                "Volume",
+                &self.f.small_l,
+                55.0,
+                y,
+                58.0,
+                30.0,
+                self.cc(self.fg(), 0.65),
+            );
+            self.text(
+                "No audio output",
+                &self.f.small_l,
+                track_x,
+                y,
+                track_w,
+                30.0,
+                self.cc(self.fg(), 0.65),
+            );
+        }
+
+        let chevron = if m.apps_open { '\u{E70E}' } else { '\u{E70D}' };
+        self.round_btn(
+            w - 80.0,
+            cy,
+            13.0,
+            if m.apps_open { BLUE } else { self.fg() },
+            Action::ToggleApps,
+            |x, y, c| self.glyph(chevron, x, y, 13.0, c),
+        );
+    }
+
+    fn home_brightness(&self, m: &Model, w: f32) {
+        let (y, cy, x, width) = (106.0, 118.0, 119.0, w - 191.0);
+        // The sun glyph has a wider right-heavy silhouette than the speaker; offset it one
+        // logical pixel left so the two icons look aligned in the rendered rows.
+        self.glyph_s('\u{E706}', 32.0, cy, self.cc(self.fg(), 0.8));
+        self.text(
+            "Brightness",
+            &self.f.small_l,
+            55.0,
+            y,
+            66.0,
+            24.0,
+            self.cc(self.fg(), 0.9),
+        );
+        if let Some(level) = m.brightness {
+            let hover = self.hit(x - 5.0, y, width + 10.0, 24.0, Action::Brightness);
+            self.track(
+                x,
+                cy,
+                width,
+                f32::from(level) / 100.0,
+                self.accent.get(),
+                f32::from(hover),
+                1.0,
+            );
+            self.text(
+                &format!("{level}%"),
+                &self.f.small_r,
+                w - 63.0,
+                y,
+                47.0,
+                24.0,
+                self.cc(self.fg(), 0.78),
+            );
+        } else {
+            let text = if m.brightness_loading {
+                "Checking display…"
+            } else {
+                "Unavailable on this display"
+            };
+            self.text(
+                text,
+                &self.f.small_l,
+                x + 4.0,
+                y,
+                w - x - 20.0,
+                24.0,
+                self.cc(self.fg(), 0.63),
+            );
+        }
+    }
+
+    fn home_shortcuts(&self, m: &Model, w: f32, y: f32) {
+        let links = [
+            (
+                "Inbox",
+                '\u{E715}',
+                Action::OpenInbox(false),
+                m.panes.inbox,
+                m.inbox_count() > 0,
+            ),
+            (
+                "Projects",
+                '\u{E8B7}',
+                Action::Projects(None),
+                true,
+                m.has_projects(),
+            ),
+            ("Settings", '\u{E713}', Action::OpenConfig, true, true),
+        ];
+        let count = links.iter().filter(|link| link.3).count() as f32;
+        let width = (w - 32.0) / count;
+        self.line(
+            (16.0, y - 1.0),
+            (w - 16.0, y - 1.0),
+            self.cc(self.fg(), 0.10),
+            1.0,
+        );
+        for (i, (label, glyph, action, _, enabled)) in
+            links.into_iter().filter(|link| link.3).enumerate()
+        {
+            let x = 16.0 + i as f32 * width;
+            let (hover, pressed, saved) = if enabled {
+                let (_, hover, pressed, saved) =
+                    self.press(x + 2.0, y + 2.0, width - 4.0, 24.0, action);
+                (hover, pressed, Some(saved))
+            } else {
+                (0.0, 0.0, None)
+            };
+            if hover + pressed > 0.0 {
+                self.fill_rr(
+                    x + 2.0,
+                    y + 2.0,
+                    width - 4.0,
+                    24.0,
+                    7.0,
+                    self.cc(self.fg(), 0.08 * hover + 0.08 * pressed),
                 );
+            }
+            let text_width = text_w(label);
+            let content_x = x + (width - text_width - 20.0) / 2.0;
+            let icon_alpha = if enabled { 0.78 } else { 0.35 };
+            let text_alpha = if enabled { 0.88 + 0.12 * hover } else { 0.38 };
+            self.glyph_s(
+                glyph,
+                content_x + 7.0,
+                y + 14.0,
+                self.cc(self.fg(), icon_alpha),
+            );
+            self.text(
+                label,
+                &self.f.small_l,
+                content_x + 20.0,
+                y + 2.0,
+                text_width + 5.0,
+                24.0,
+                self.cc(self.fg(), text_alpha),
+            );
+            if label == "Inbox" && enabled && m.inbox.unread {
+                self.circle(
+                    content_x + 13.0,
+                    y + 8.0,
+                    2.8,
+                    self.cc(self.accent.get(), 1.0),
+                );
+            }
+            if let Some(saved) = saved {
+                self.unpress(saved);
             }
         }
     }
@@ -181,13 +334,12 @@ impl Renderer {
             );
             return;
         }
-        let (bx, bw, bh) = (120.0, w - 136.0, 18.0);
+        let (bx, bw) = (120.0, w - 192.0);
         for (i, a) in m.apps.iter().enumerate() {
             let ry = y + i as f32 * APP_ROW_H;
-            let label = a.name.clone();
             let alpha = if a.active { 0.9 } else { 0.6 };
             self.text(
-                &label,
+                &a.name,
                 &self.f.small_l,
                 20.0,
                 ry,
@@ -195,43 +347,36 @@ impl Renderer {
                 APP_ROW_H,
                 self.cc(fg, alpha),
             );
-            let by = ry + (APP_ROW_H - bh) / 2.0;
             // The hit box is the full row height, so a thin bar is still easy to grab.
             let hov = self.hit(bx, ry, bw, APP_ROW_H, Action::AppVolume(a.exe.clone()));
-            self.fill_rr(
+            let fill = if a.muted || !a.active {
+                GRAY
+            } else {
+                self.accent.get()
+            };
+            self.track(
                 bx,
-                by,
+                ry + APP_ROW_H / 2.0,
                 bw,
-                bh,
-                bh / 2.0,
-                self.cc(fg, if hov { 0.10 } else { 0.06 }),
+                a.vol,
+                fill,
+                f32::from(hov),
+                f32::from(hov),
             );
-            let (fill, fa) = if a.muted { (GRAY, 0.30) } else { (fg, 0.8) };
-            self.fill_rr(
-                bx,
-                by,
-                (bw * a.vol).max(bh),
-                bh,
-                bh / 2.0,
-                self.cc(fill, fa),
+            let level = if a.muted {
+                "Muted".to_owned()
+            } else {
+                format!("{}%", (a.vol * 100.0).round())
+            };
+            self.text(
+                &level,
+                &self.f.small_r,
+                w - 63.0,
+                ry,
+                47.0,
+                APP_ROW_H,
+                self.cc(fg, alpha),
             );
-            if hov {
-                let pct = format!("{}%", (a.vol * 100.0).round());
-                let ink = if a.vol > 0.85 && !a.muted {
-                    self.ink()
-                } else {
-                    fg
-                };
-                self.text(
-                    &pct,
-                    &self.f.small_r,
-                    bx + bw - 50.0,
-                    by,
-                    42.0,
-                    bh,
-                    self.cc(ink, 0.8),
-                );
-            }
         }
     }
 

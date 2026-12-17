@@ -65,6 +65,7 @@ pub struct General {
     pub check_updates: bool,
     /// Global hotkey that opens Notes with the cursor ready, e.g. "Win+Alt+J". Empty = off.
     pub note_hotkey: String,
+    pub search_hotkey: String,
     /// Colour theme of the pill body: "graphite", "aurora", "ember", "moss", "dusk" or "accent".
     pub skin: String,
 }
@@ -104,11 +105,12 @@ pub fn in_quiet_hours(spec: &str, now_min: u32) -> bool {
 pub static HOTKEYS_TAKEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// The hotkey settings, in the order of their bits in [`HOTKEYS_TAKEN`].
-pub const HOTKEY_KEYS: [&str; 4] = [
+pub const HOTKEY_KEYS: [&str; 5] = [
     "general.hotkey",
     "general.monitor_hotkey",
     "general.note_hotkey",
     "ai.hotkey",
+    "general.search_hotkey",
 ];
 
 /// Whether Windows refused the hotkey in setting `key`.
@@ -219,6 +221,7 @@ impl Default for General {
             hide_from_capture: false,
             check_updates: true,
             note_hotkey: String::new(),
+            search_hotkey: String::new(),
             skin: "graphite".into(),
         }
     }
@@ -476,6 +479,7 @@ pub struct Panes {
     pub weather: bool,
     /// The Ask pane (shows only while `[ai] enabled`).
     pub ask: bool,
+    pub inbox: bool,
     /// The tab order, as pane names ("home,media,..."). Set by the arrows in the settings
     /// window; panes not named keep their usual place after the ones that are.
     pub order: String,
@@ -526,6 +530,7 @@ impl Default for Panes {
             todo: false,
             weather: true,
             ask: false,
+            inbox: true,
             order: String::new(),
             scripts: BTreeMap::new(),
         }

@@ -9,6 +9,8 @@ impl Ui {
         if let Some(kind) = self.model.finish_timer(wall, now) {
             if kind == crate::timer::TimerKind::Focus {
                 self.model.focus_summary = self.model.held.take_summary();
+                self.model.inbox.last_focus =
+                    self.model.inbox.focus_start.take().map(|from| (from, now));
             }
             let t = &self.cfg.timer;
             self.model.timer_break = crate::timer::break_minutes(
@@ -172,6 +174,9 @@ impl Ui {
 
     pub(super) fn frame(&mut self, hwnd: HWND) {
         let now = Instant::now();
+        if self.monitor_follow_pending && self.follow_monitor() {
+            self.evaluate_fullscreen(hwnd);
+        }
         let gap = now.saturating_duration_since(self.last);
         // The ticker paces on vblank: use DWM's own clock so dt is a whole number of refresh
         // periods instead of scheduler-jittered wall time.
@@ -193,9 +198,7 @@ impl Ui {
         let dt_anim = (dt * speed) as f64;
         let mut moving = self.anim.step(dt_anim);
         // The idle pill fades towards `idle_opacity` and back when it is pointed at.
-        let idle = self.model.scene(self.hover, self.sentinel()) == Scene::Idle
-            && self.kb.is_none()
-            && !self.inside;
+        let idle = self.anim.scene == Scene::Idle && self.kb.is_none() && !self.inside;
         let dim_to = if idle {
             self.cfg.general.idle_opacity.clamp(0.2, 1.0)
         } else {
@@ -254,6 +257,32 @@ impl Ui {
                 )
                 .clip;
             self.rend.draw(&fr, crop, &mut self.hits);
+            if self.model.drop_over {
+                let mut targets = [None; 2];
+                let mut index = 0;
+                for hit in &self.hits {
+                    if let Action::DropTarget(op) = hit.action {
+                        let (l, t, r, b) = hit.rect;
+                        if self.anim.rect.h.pos < b as f64 || self.anim.content() < 0.75 {
+                            continue;
+                        }
+                        targets[index] = Some(dnd::DropHit {
+                            rect: (
+                                origin.0 as f32 + l * self.scale,
+                                origin.1 as f32 + t * self.scale,
+                                origin.0 as f32 + r * self.scale,
+                                origin.1 as f32 + b * self.scale,
+                            ),
+                            op,
+                        });
+                        index += 1;
+                        if index == targets.len() {
+                            break;
+                        }
+                    }
+                }
+                *self.shared.drop_targets.lock().unwrap() = targets;
+            }
             let drawn = now.elapsed().as_micros() as u32;
             // A value the scene eases (hover, press, a bar) keeps the clock at the refresh rate.
             moving |= self.rend.tweening();

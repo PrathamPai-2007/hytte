@@ -108,6 +108,10 @@ The switches are `media`, `shelf`, `tasks`, `agents`, `timer`, `power`, `notes`,
 
 ## Choosing the scene
 
+The window sets `Model::browsing` during an explicit pill interaction. Ordinary cards stay out of the way while browsing. The Inbox gets the task and download outcomes independently of whether a peek or a card was shown. Live approvals and timer alarms keep their existing priority and deadlines.
+
+Home opens Inbox, Projects and Search directly. Inbox keeps a bounded queue of summaries and resolves actions against live model state. Projects derives its rows from tracked working directories and server ownership. Search matches fixed actions and available panes, then validates the displayed selection before dispatch.
+
 `Model::scene(hover, suppressed)` returns one `Scene`; the **first match** wins:
 
 | # | Condition | Scene |

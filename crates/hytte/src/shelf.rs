@@ -300,6 +300,27 @@ pub fn stage_dib(dib: &[u8]) -> Option<ShelfItem> {
     })
 }
 
+pub fn stage_qr(img: image::GrayImage) -> Result<ShelfItem, String> {
+    let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = store_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Can't create shelf folder: {e}"))?;
+    let path = unique_in(&dir, "QR code.png");
+    img.save(&path)
+        .map_err(|e| format!("Can't save QR code: {e}"))?;
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    Ok(ShelfItem {
+        id: 0,
+        path,
+        name,
+        is_dir: false,
+        owned: true,
+    })
+}
+
 /// Add staged items, assigning ids. The shelf may have changed while they were
 /// staged, so limits and duplicates are checked again; a copy that no longer
 /// fits is deleted. Returns how many were added.

@@ -1,4 +1,5 @@
 /target
+/crates/hytte/target/
 *.pdb
 *.log
 /dist

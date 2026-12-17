@@ -29,8 +29,16 @@ impl Ui {
 
     pub(super) fn layout(&mut self) {
         self.model.keyboard = self.kb.is_some();
+        self.model.browsing = (self.hover
+            || self.model.pinned
+            || self.kb.is_some()
+            || self.pressed
+            || self.drag.is_some()
+            || self.scrub.is_some())
+            && self.anim.scene != Scene::ExpChip;
         self.measure_replies();
         let scene = self.model.scene(self.hover, self.sentinel());
+        self.refresh_brightness(scene);
         let size = self.model.size(scene);
         let glow = self.model.glow(scene);
         self.anim.set_scene(scene, size, glow);
@@ -366,19 +374,44 @@ impl Ui {
     }
 
     /// Move the pill to another monitor when `[general] monitor` says it should follow.
-    pub(super) fn follow_monitor(&mut self) {
-        if matches!(self.cfg.general.monitor.as_str(), "active" | "cursor") {
-            let before = (self.mon, self.scale);
-            self.refresh_monitor();
-            if before != (self.mon, self.scale) {
-                self.kick();
-            }
+    pub(super) fn follow_monitor(&mut self) -> bool {
+        self.monitor_follow_pending = false;
+        if !matches!(self.cfg.general.monitor.as_str(), "active" | "cursor") {
+            return false;
+        }
+        if self.hover
+            || self.model.pinned
+            || self.kb.is_some()
+            || self.pressed
+            || self.place.is_some()
+            || self.armed
+            || self.model.drop_over
+            || self.paused
+            || self.gaming
+        {
+            self.monitor_follow_pending = true;
+            return false;
+        }
+        let target = self.wanted_monitor();
+        if target.0 as isize != self.hmon {
+            self.apply_monitor(target);
+            self.kick();
+            true
+        } else {
+            false
         }
     }
 
     pub(super) fn refresh_monitor(&mut self) {
+        let target = self.wanted_monitor();
+        self.apply_monitor(target);
+    }
+
+    fn apply_monitor(&mut self, hmon: HMONITOR) {
+        if self.hmon != hmon.0 as isize {
+            self.invalidate_brightness();
+        }
         unsafe {
-            let hmon = self.wanted_monitor();
             use windows::Win32::Graphics::Gdi::MONITORINFOEXW;
             let mut mie = MONITORINFOEXW::default();
             mie.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
@@ -388,7 +421,11 @@ impl Ui {
                 let mi = mie.monitorInfo;
                 let name = &mie.szDevice;
                 let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
-                self.mon_name = String::from_utf16_lossy(&name[..len]);
+                let name = String::from_utf16_lossy(&name[..len]);
+                if self.mon_name != name {
+                    self.invalidate_brightness();
+                    self.mon_name = name;
+                }
                 let r = mi.rcMonitor;
                 // A taskbar docked at the top (any edge works since 24H2): hang below it.
                 let top = mi.rcWork.top.max(r.top);

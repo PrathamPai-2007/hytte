@@ -10,6 +10,8 @@ The shelf is a place to park files and text while you switch windows.
 
 The shelf holds up to 12 items and keeps them after a restart. A tile points at your original file, so nothing is copied unless you set `mode = "copy"` ([Settings](07-settings.md#editing-configtoml)).
 
+When you drag a supported image or a short text snippet, the pill offers actions while you hover over it. **Keep** shelves the original. **Read text**, **Copy as Markdown**, and **Decode** copy their result. **QR code** puts a generated image on the Shelf, ready to drag out.
+
 Images dragged straight from a browser aren't supported yet, so save them first. Dropping only works on the monitor the pill is on.
 
 ## Screenshots

@@ -217,6 +217,7 @@ fn answer(
     let ev = UiEvent::Ask {
         id: NEXT.fetch_add(1, Ordering::Relaxed),
         summary: format!("{}: {}", ask.name, ask.text),
+        pid: ask.pid,
         reply,
     };
     if ui_tx.send(ev).is_err() {
@@ -323,6 +324,7 @@ fn run_action_request(
     let ev = UiEvent::Ask {
         id: NEXT.fetch_add(1, Ordering::Relaxed),
         summary: format!("agent: run the action \"{}\"{shown_arg}?", action.name),
+        pid: None,
         reply,
     };
     if ui_tx.send(ev).is_err() {

@@ -17,8 +17,10 @@ mod anim;
 mod ask;
 mod cards;
 mod day;
+mod inbox;
 mod media;
 mod notes;
+mod projects;
 mod query;
 mod scene;
 mod script;
@@ -35,8 +37,10 @@ pub use anim::*;
 pub use ask::*;
 pub use cards::*;
 pub use day::*;
+pub use inbox::*;
 pub use media::*;
 pub use notes::*;
+pub use projects::*;
 pub use scene::*;
 pub use script::*;
 pub use shelf::*;
@@ -84,7 +88,7 @@ pub const LINE_H: f32 = 14.0;
 pub const TAB_H: f32 = 24.0;
 
 /// One app's row in the per-app volume list.
-pub const APP_ROW_H: f32 = 28.0;
+pub const APP_ROW_H: f32 = 22.0;
 
 /// Shelf tiles in view at once; the row scrolls past that.
 pub const SHELF_VISIBLE: usize = 5;
@@ -95,6 +99,8 @@ pub const CHARGE_HOLD: Duration = Duration::from_secs(3);
 /// Events marshalled from worker threads to the UI thread.
 #[derive(Debug, Clone)]
 pub enum UiEvent {
+    #[cfg(windows)]
+    Brightness(u64, Option<crate::brightness::Reading>),
     Task(TaskUpdate),
     /// Place search results for the query typed when search number `0` was current.
     Places(u64, String, Result<Vec<crate::weather::Place>, String>),
@@ -112,6 +118,7 @@ pub enum UiEvent {
     Speaker(Option<(f32, bool)>),
     Power(Option<crate::power::Battery>),
     DropDone(crate::drop::DropResult),
+    DropQr(crate::shelf::ShelfItem),
     /// Listening ports, and each port's process with its ancestors (parent first).
     Ports(Vec<PortInfo>, std::collections::HashMap<u32, Vec<u32>>),
     /// A process has been using a lot of CPU or memory.
@@ -133,7 +140,8 @@ pub enum UiEvent {
     Screenshot(ShelfItem),
     Thumb(u64, Option<Arc<ArtBitmap>>),
     SetClipboard(String),
-    DragEnter,
+    DragEnter(crate::drop::DropKind),
+    DragHover(Option<crate::transforms::Conv>),
     DragLeave,
     /// `config.toml` was edited and parses.
     Config(Box<crate::config::Config>),
@@ -143,6 +151,7 @@ pub enum UiEvent {
     Ask {
         id: u64,
         summary: String,
+        pid: Option<u32>,
         reply: crossbeam_channel::Sender<bool>,
     },
     /// An agent reads the pill (`pane_get`, `agent_status`, `events`): answer on `reply` with
@@ -222,6 +231,17 @@ impl Awake {
 
 #[derive(Default)]
 pub struct Model {
+    pub brightness: Option<u8>,
+    pub brightness_loading: bool,
+    pub inbox: inbox::Inbox,
+    pub browsing: bool,
+    pub search_edit: crate::textedit::TextEdit,
+    pub search_selected: usize,
+    pub project_store: ProjectStore,
+    pub project_selected: Option<String>,
+    pub project_first: usize,
+    pub project_picking: bool,
+    pub project_problem: Option<&'static str>,
     pub tasks: Vec<TaskView>,
     pub media: Option<MediaInfo>,
     pub media_stamp: Option<Instant>,
@@ -253,6 +273,8 @@ pub struct Model {
     /// A user-initiated drop keeps the pill visible even while fullscreen suppresses it.
     pub force_until: Option<Instant>,
     pub drop_over: bool,
+    pub drop_kind: crate::drop::DropKind,
+    pub drop_hover: Option<crate::transforms::Conv>,
     /// The pill is being dragged along the top of the screen (see `position.rs`).
     pub placing: bool,
     pub chip: Option<Chip>,

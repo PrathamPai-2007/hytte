@@ -2,6 +2,15 @@
 
 What changed in each version, newest first. Each version ends with a short note for people who change Hytte.
 
+## 1.12.0
+
+- **Home is a quick-control hub.** Adjust volume, mute speakers, manage per-app audio, change the current monitor's brightness, and open Search, Inbox or Projects from one place.
+- **Inbox brings activity together.** Review session outcomes and agent requests, then open a ready file, copy an error, rerun a failed command or return to its terminal.
+- **Projects group work by folder.** Create a project from any workspace folder, see related tasks and dev servers together, and attach kept notes or Shelf files for quick access.
+- **Search Hytte finds actions and panes.** Search for a command or pane, launch it, and pin frequently used actions. Its Back button returns to the pane you came from; Inbox and Projects have a clear Back button too.
+- **Battery mode changes target the right Windows profile.** Saver, Balanced and Performance update the current AC or battery profile, and Hytte warns if Windows rejects a change.
+- **For people who change Hytte:** Inbox is session-only; project pins, attachments and Search shortcuts are stored in `projects.json`. Brightness uses the current monitor when it exposes a supported Windows control.
+
 ## 1.11.2
 
 - **Browse pane packs in Settings.** Go to **Panes**, open the store, and use Settings search to find a pack. Review its details and install it, then choose **Run** on the pill to enable it.

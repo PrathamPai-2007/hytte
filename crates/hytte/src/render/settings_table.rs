@@ -542,6 +542,7 @@ fn raw_table(c: &Config) -> Vec<Raw> {
                     &g.monitor_hotkey,
                 ),
                 hotkey_row("Open Notes", "general.note_hotkey", &g.note_hotkey),
+                hotkey_row("Search Hytte", "general.search_hotkey", &g.search_hotkey),
                 hotkey_row("Open Ask", "ai.hotkey", &c.ai.hotkey),
             ],
         },
@@ -921,6 +922,8 @@ fn pane_switch(p: crate::ui_state::Panel, c: &crate::config::Panes) -> Row {
         Todo => Row::Switch("To-do", "panes.todo", c.todo),
         Weather => Row::Switch("Weather", "panes.weather", c.weather),
         Ask => Row::Switch("Ask (local AI)", "panes.ask", c.ask),
+        Inbox => Row::Switch("Inbox", "panes.inbox", c.inbox),
+        Search | Projects => unreachable!("Opened from quick controls"),
         Script(i) => {
             let i = (i as usize).min(crate::ui_state::SCRIPT_SWITCH_KEYS.len() - 1);
             // A slot without a name (the settings window opened before the panes were read).

@@ -95,6 +95,10 @@ When adding a feature, don't add a row here without good reason.
 | Running task, waiting agent, playing media in a media scene, drag over the pill, expanded privacy dots | every few vblanks: about 60 fps in an open or pointed-at pill, about 30 fps collapsed |
 | A rolling digit, a row sliding, a press, a scroll gliding | one per vblank, until settled |
 | Failed task | ~30 fps for 8 s (the pulse fades), then none |
+
+A background task keeps its own scene moving. Other panes only redraw when their own content or controls change. To compare release builds, run `./scripts/ui-perf.ps1 -Before <baseline.exe> -After <candidate.exe>`. The script measures both a collapsed pill and pinned Home with a task running, using fresh isolated profiles and the display's current refresh rate.
+
+In three 10-second samples at 120 Hz, pinned Home with a background task used a median of 17.17% of one CPU core before the redraw change and 0.16% after. Each baseline run logged animation frames and the updated build settled in all three runs. The collapsed-task medians were 5.62% and 5.31%, with overlapping ranges across runs.
 | Timer-finished card | ~30 fps while up (≤ 2 min) |
 | Eye-break card | ~30 fps for its 20 s (the ring) |
 | Text field with focus | one frame per blink (about 2 per second) |

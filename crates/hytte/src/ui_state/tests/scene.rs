@@ -1,6 +1,31 @@
 use super::*;
 
 #[test]
+fn a_task_does_not_animate_an_unrelated_open_pane() {
+    let now = Instant::now();
+    let mut m = Model::default();
+    m.apply_task(st("build", TaskEvent::Start, now), now);
+    assert!(m.ambient(Scene::CompactTask, now));
+    assert!(m.ambient(Scene::ExpTasks, now));
+    assert!(!m.ambient(Scene::ExpHome, now));
+    assert!(!m.ambient(Scene::ExpInbox, now));
+    assert!(!m.ambient(Scene::ExpProjects, now));
+}
+
+#[test]
+fn ordinary_cards_do_not_cover_an_open_pane() {
+    let now = Instant::now();
+    let mut m = Model::default();
+    m.browsing = true;
+    let mut chip = Chip::new("Download finished", now);
+    chip.prio = Prio::Alert;
+    m.push_chip(chip, now);
+    assert_eq!(m.scene(true, false), Scene::ExpHome);
+    m.chip.as_mut().unwrap().prio = Prio::Ask;
+    assert_eq!(m.scene(true, false), Scene::ExpChip);
+}
+
+#[test]
 fn timer_fires_once_and_card_expires() {
     let t0 = Instant::now();
     let mut m = Model::default();

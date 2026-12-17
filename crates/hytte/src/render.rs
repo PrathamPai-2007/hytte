@@ -12,7 +12,8 @@ use crate::config::{Config, Val};
 use crate::gpu::Gpu;
 use crate::power::Mode;
 use crate::ui_state::{
-    Anim, Bubble, ChipAction, Field, Model, Panel, Scene, TaskView, Tone, LOCK_W, TAB_H,
+    Anim, Bubble, ChipAction, Field, InboxTaskAction, Model, Panel, Scene, TaskView, Tone, LOCK_W,
+    TAB_H,
 };
 use hytte_proto::TaskEvent;
 use std::cell::{Cell, RefCell};
@@ -35,12 +36,15 @@ mod ask;
 mod cards;
 mod compact;
 mod home;
+mod inbox;
 mod jot;
 mod media;
 mod nudge;
 mod pill;
 mod prims;
+mod projects;
 mod script;
+pub(crate) mod search;
 mod settings;
 mod settings_table;
 mod shelf;
@@ -82,7 +86,28 @@ pub enum Action {
     /// (owner pid, task id): focus the terminal window, then its tab when known.
     FocusTerminal(u32, String),
     SelectPanel(Panel),
+    /// Return from the quick Inbox, Projects or Search panel.
+    Back,
+    OpenInbox(bool),
+    InboxPage(i32),
+    InboxTask(String, InboxTaskAction),
+    InboxTerminal(String, Instant),
+    InboxFile(PathBuf, bool),
+    DropTarget(crate::transforms::Conv),
+    OpenSearch,
+    SearchResult(Box<Action>),
+    SearchFocus(u32),
+    SearchMic(bool),
+    SearchPin(crate::ui_state::Shortcut),
+    Projects(Option<String>),
+    ProjectCreate,
+    ProjectPage(i32),
+    ProjectPick(bool),
+    ProjectPin(String),
+    ProjectAttach(String, crate::ui_state::Attachment),
+    ProjectOpen(crate::ui_state::Attachment),
     OpenPort(u16),
+    OpenLivePort(u16, u32),
     /// First click arms ("Kill?"), second confirms.
     KillPort(u16, u32),
     /// (port, pid, task id): stop the server and run its terminal command again. First click
@@ -103,6 +128,7 @@ pub enum Action {
     ShelfOp(u64, crate::transforms::Conv),
     ToggleMic,
     ToggleSpeaker,
+    Brightness,
     /// Click on the volume bar: the level comes from where it was clicked.
     Volume,
     /// One app's bar in the per-app volume list (by exe name): drag, click or scroll.
@@ -434,7 +460,6 @@ enum Grad {
     Body,
     Shimmer,
     /// The context colour pooling up from the bottom of the body.
-    Tint,
     /// The rim: faint at the top edge, brighter round the bottom curve.
     Rim,
 }
@@ -600,6 +625,9 @@ fn panel_glyph(p: Panel) -> char {
         Panel::Todo => '\u{E73A}',
         Panel::Weather => '\u{E753}',
         Panel::Ask => '\u{E8BD}',
+        Panel::Inbox => '\u{E715}',
+        Panel::Search => '\u{E721}',
+        Panel::Projects => '\u{E7B8}',
         Panel::Script(_) => '\u{E71D}', // apps grid: a custom pane, not a code pane
     }
 }

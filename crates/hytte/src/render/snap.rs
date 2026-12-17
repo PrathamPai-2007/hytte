@@ -1678,6 +1678,102 @@ fn skin_snapshots() {
     contact_sheet(&dir);
 }
 
+#[test]
+#[ignore]
+fn workflow_snapshots() {
+    let dir = std::path::PathBuf::from(std::env::var("HYTTE_SNAP_DIR").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut r = Renderer::offscreen(snap_scale()).unwrap();
+    let now = Instant::now();
+    let mut m = model();
+    m.now = Some(now);
+    m.selected = Some(Panel::Home);
+    m.speaker = Some((0.64, false));
+    m.brightness = Some(46);
+    shoot(
+        &mut r,
+        &dir,
+        "workflow-home-empty-shortcuts",
+        &m,
+        Scene::ExpHome,
+        false,
+    );
+    m.selected = Some(Panel::Projects);
+    shoot(
+        &mut r,
+        &dir,
+        "workflow-projects-empty",
+        &m,
+        Scene::ExpProjects,
+        false,
+    );
+    m.selected = Some(Panel::Home);
+    m.download_outcome(
+        "screenshots.zip",
+        std::path::Path::new("screenshots.zip"),
+        now,
+    );
+    m.project_store.toggle_project(r"C:\work\Hytte");
+    for light in [false, true] {
+        let variant = if light { "light" } else { "dark" };
+        m.selected = Some(Panel::Home);
+        m.speaker = Some((0.64, false));
+        m.brightness = Some(46);
+        shoot(
+            &mut r,
+            &dir,
+            &format!("workflow-home-audio-{variant}"),
+            &m,
+            Scene::ExpHome,
+            light,
+        );
+        m.apps_open = true;
+        m.keyboard = true;
+        m.speaker = Some((0.64, true));
+        m.apps = ["Firefox", "Spotify", "Windows Terminal", "System sounds"]
+            .into_iter()
+            .map(|name| crate::mic::AppVol {
+                exe: name.into(),
+                name: name.into(),
+                vol: 0.64,
+                muted: false,
+                active: true,
+            })
+            .collect();
+        shoot(
+            &mut r,
+            &dir,
+            &format!("workflow-home-mixer-{variant}"),
+            &m,
+            Scene::ExpHome,
+            light,
+        );
+        m.apps.clear();
+        m.apps_open = false;
+        m.keyboard = false;
+        m.speaker = None;
+        m.brightness = None;
+        for (name, panel, scene) in [
+            ("home", Panel::Home, Scene::ExpHome),
+            ("inbox", Panel::Inbox, Scene::ExpInbox),
+            ("search", Panel::Search, Scene::ExpSearch),
+            ("projects", Panel::Projects, Scene::ExpProjects),
+            ("drop", Panel::Home, Scene::ExpDrop),
+        ] {
+            m.selected = Some(panel);
+            m.drop_kind = crate::drop::DropKind::Image;
+            shoot(
+                &mut r,
+                &dir,
+                &format!("workflow-{name}-{variant}"),
+                &m,
+                scene,
+                light,
+            );
+        }
+    }
+}
+
 /// Live cards (`hytte card`): plain, progress, done, buttons, error, long text.
 #[test]
 #[ignore]

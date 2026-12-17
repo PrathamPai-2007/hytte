@@ -9,6 +9,7 @@ impl Ui {
             self.end_keyboard(true);
             return;
         }
+        self.model.selected = Some(self.model.panel());
         unsafe {
             let prev = GetForegroundWindow();
             self.kb = Some(prev);
@@ -43,6 +44,7 @@ impl Ui {
             }
             self.zone = Some(zone);
         }
+        self.model.selected = Some(self.model.panel());
         self.hover = true;
         // Opening the pill: make sure the port list and charge rate are not stale.
         crate::ports::request_refresh();
@@ -56,6 +58,9 @@ impl Ui {
     /// Leave keyboard mode; `restore` hands focus back to the window that had it.
     pub(super) fn end_keyboard(&mut self, restore: bool) {
         let Some(prev) = self.kb.take() else { return };
+        if self.model.selected == Some(Panel::Search) {
+            self.model.selected = self.search_return.take();
+        }
         self.model.end_typing();
         self.kb_focus = None;
         self.hover = self.inside;
@@ -80,6 +85,20 @@ impl Ui {
         let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
         match VIRTUAL_KEY(vk) {
             VK_ESCAPE => self.end_keyboard(true),
+            VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN
+                if self
+                    .kb_focus
+                    .and_then(|i| self.hits.get(i))
+                    .is_some_and(|hit| hit.action == Action::Brightness) =>
+            {
+                let steps = if matches!(VIRTUAL_KEY(vk), VK_RIGHT | VK_UP) {
+                    1
+                } else {
+                    -1
+                };
+                self.nudge_brightness(steps);
+                self.kick();
+            }
             VK_LEFT | VK_RIGHT => {
                 let dir = if VIRTUAL_KEY(vk) == VK_RIGHT { 1 } else { -1 };
                 let p = self.model.step_panel(dir);
@@ -186,6 +205,7 @@ impl Ui {
             (MONITOR_HOTKEY_ID, &self.cfg.general.monitor_hotkey),
             (NOTE_HOTKEY_ID, &self.cfg.general.note_hotkey),
             (AI_HOTKEY_ID, &self.cfg.ai.hotkey),
+            (SEARCH_HOTKEY_ID, &self.cfg.general.search_hotkey),
         ] {
             let bit = 1u32 << (id - 1);
             crate::config::HOTKEYS_TAKEN.fetch_and(!bit, Ordering::Relaxed);

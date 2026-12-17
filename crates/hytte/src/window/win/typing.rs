@@ -22,6 +22,7 @@ pub(super) fn field_panel(f: Field) -> Panel {
         Field::Todo => Panel::Todo,
         Field::Place => Panel::Weather,
         Field::Ask => Panel::Ask,
+        Field::Search => Panel::Search,
     }
 }
 
@@ -99,6 +100,46 @@ impl Ui {
         self.after_model_change(hwnd);
     }
 
+    pub(super) fn toggle_search(&mut self, hwnd: HWND) {
+        if self.model.typing == Some(Field::Search) {
+            self.end_keyboard(true);
+        } else {
+            self.search_return = self.model.selected.filter(|&p| p != Panel::Search);
+            self.select_panel(Panel::Search);
+            self.model.search_edit = crate::textedit::TextEdit::new(96);
+            self.model.search_selected = 0;
+            self.hover = true;
+            self.begin_typing(hwnd, Field::Search);
+        }
+        self.after_model_change(hwnd);
+    }
+
+    pub(super) fn activate_search(&mut self, hwnd: HWND, action: Action) {
+        if !crate::render::search::results(&self.model)
+            .iter()
+            .any(|result| result.action == action)
+        {
+            return;
+        }
+        if matches!(
+            action,
+            Action::SelectPanel(_)
+                | Action::OpenInbox(_)
+                | Action::OpenTimer
+                | Action::Projects(_)
+                | Action::ProjectCreate
+        ) {
+            self.model.end_typing();
+            self.kb_focus = None;
+            if matches!(action, Action::OpenTimer) {
+                self.select_panel(Panel::Home);
+            }
+        } else {
+            self.end_keyboard(true);
+        }
+        self.run_action(hwnd, action);
+    }
+
     /// A character typed (UTF-16 unit: an emoji arrives as two).
     pub(super) fn type_char(&mut self, hwnd: HWND, unit: u16) {
         let c = match unit {
@@ -129,6 +170,9 @@ impl Ui {
         if f == Field::Place {
             self.place_typed(hwnd);
         }
+        if f == Field::Search {
+            self.model.search_selected = 0;
+        }
         self.after_model_change(hwnd);
     }
 
@@ -156,6 +200,15 @@ impl Ui {
             VK_UP | VK_DOWN if f == Field::Place => {
                 self.model
                     .place_move(if VIRTUAL_KEY(vk) == VK_DOWN { 1 } else { -1 });
+            }
+            VK_UP | VK_DOWN if f == Field::Search => {
+                let len = crate::render::search::results(&self.model).len();
+                let step = if VIRTUAL_KEY(vk) == VK_DOWN { 1 } else { -1 };
+                if len > 0 {
+                    self.model.search_selected = (self.model.search_selected as isize + step)
+                        .rem_euclid(len as isize)
+                        as usize;
+                }
             }
             VK_LEFT => self.model.edit_mut(f).left(shift, ctrl),
             VK_RIGHT => self.model.edit_mut(f).right(shift, ctrl),
@@ -203,6 +256,17 @@ impl Ui {
             }
             Field::Place => self.place_enter(hwnd),
             Field::Ask => self.ask_send(),
+            Field::Search => {
+                let mut actions = self.hits.iter().filter_map(|hit| match &hit.action {
+                    Action::SearchResult(action) => Some(action.as_ref()),
+                    _ => None,
+                });
+                let fallback = actions.clone().next_back();
+                if let Some(action) = actions.nth(self.model.search_selected).or(fallback) {
+                    self.activate_search(hwnd, action.clone());
+                }
+                return;
+            }
         }
         self.reset_caret(hwnd);
         self.after_model_change(hwnd);

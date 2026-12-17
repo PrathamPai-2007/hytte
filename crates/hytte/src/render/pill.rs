@@ -122,8 +122,8 @@ impl Renderer {
         // the glow outside the pill: the tint inside holds, so the cached body stays valid
         // through the commonest long wait.
         let gl = an.glow.pos as f32 * fr.model.glow_gain;
-        let breath = if fr.model.primary().is_some_and(|t| t.needs_input())
-            && matches!(an.scene, Scene::CompactTask | Scene::ExpTasks)
+        let breath = if matches!(an.scene, Scene::CompactTask | Scene::ExpTasks)
+            && fr.model.primary().is_some_and(|t| t.needs_input())
         {
             0.72 + 0.28 * (self.t.get() * 4.0).sin()
         } else {
@@ -314,7 +314,7 @@ impl Renderer {
 
     /// Shadow, body, tint, rim and hover sheen.
     fn paint_body(&self, rt: &ID2D1RenderTarget, p: &BgPaint, w: f32) {
-        let (g, h, gl) = (p.g, p.h, p.gl);
+        let (g, h) = (p.g, p.h);
         self.paint_shadow(rt, p, w);
         // SAFETY: valid geometry and brushes throughout.
         unsafe {
@@ -331,28 +331,12 @@ impl Renderer {
                     None::<&ID2D1Brush>,
                 ),
             }
-            // Tinted glass: the glow's colour pools up from the bottom of the body. It
-            // follows the glow spring, so it never needs frames of its own.
-            if gl > 0.01 {
-                let c = p.rgb;
-                let k = if self.light.get() { 0.09 } else { 0.14 };
-                if let Some(b) = self.grad(
-                    Grad::Tint,
-                    [c[0], c[1], c[2], k],
-                    &[(0.0, c, 0.0), (1.0, c, k)],
-                ) {
-                    b.SetStartPoint(v(0.0, h * 0.2));
-                    b.SetEndPoint(v(0.0, h));
-                    b.SetOpacity(gl.min(1.0));
-                    rt.FillGeometry(g, &b, None::<&ID2D1Brush>);
-                }
-            }
-            // Rim: barely there at the screen edge, catching the light round the bottom.
+            // Keep the rim visible against both light and dark desktop backgrounds.
             let fg = self.skin.get().rim(self.fg(), self.light.get());
             let rim = self.grad(
                 Grad::Rim,
                 [fg[0], fg[1], fg[2], self.light.get() as u8 as f32],
-                &[(0.0, fg, 0.03), (1.0, fg, 0.14)],
+                &[(0.0, fg, 0.06), (1.0, fg, 0.22)],
             );
             match rim {
                 Some(b) => {
@@ -531,6 +515,26 @@ impl Renderer {
             self.mouse.set(mouse);
         }
         self.tab_strip(fr, w, h, fit);
+        if m.panes.inbox
+            && m.inbox.unread
+            && Panel::of(an.scene)
+                .is_some_and(|p| !matches!(p, Panel::Home | Panel::Inbox | Panel::Search))
+            && w > 340.0
+            && h > 60.0
+        {
+            self.ca.set(fit * c);
+            self.round_btn(
+                20.0,
+                h - 14.0,
+                10.0,
+                BLUE,
+                Action::OpenInbox(false),
+                |x, y, col| {
+                    self.glyph('\u{E715}', x, y, 12.0, col);
+                },
+            );
+            self.ca.set(fit);
+        }
         if hint > 0.0 {
             self.text(
                 m.kb_hint(),
@@ -591,14 +595,22 @@ impl Renderer {
             Scene::ExpTodo => self.exp_todo(fr, w, h),
             Scene::ExpWeather => self.exp_weather(fr, w, h),
             Scene::ExpAsk => self.exp_ask(fr, w, h),
+            Scene::ExpInbox => self.exp_inbox(fr, w),
+            Scene::ExpSearch => self.exp_search(fr, w),
+            Scene::ExpProjects => self.exp_projects(fr, w),
             Scene::ExpAi => self.exp_ai(fr, w, h),
             Scene::ExpScript(i) => self.exp_script(fr, i, w, h),
-            Scene::ExpDrop => self.exp_drop(w, h),
+            Scene::ExpDrop => self.exp_drop(fr.model, w, h),
             Scene::Place => self.exp_place(w, h),
             Scene::ExpChip => self.exp_chip(fr, w, h),
             Scene::ExpTimer => self.exp_timer(fr, w, h),
             Scene::ExpTimerDone => self.exp_timer_done(fr, w, h),
             Scene::ExpCharge => self.exp_charge(fr, w, h),
+        }
+        if matches!(scene, Scene::ExpTasks | Scene::ExpAgents) {
+            if let Some(task) = fr.model.primary() {
+                self.fill_rr(18.0, 2.0, 28.0, 2.0, 1.0, self.cc(task_color(task), 0.85));
+            }
         }
     }
 

@@ -43,7 +43,49 @@ impl Renderer {
         );
     }
 
-    pub(super) fn exp_drop(&self, w: f32, h: f32) {
+    pub(super) fn exp_drop(&self, m: &Model, w: f32, h: f32) {
+        let actions = m.drop_kind.actions();
+        if actions.iter().any(Option::is_some) {
+            let width = (w - 48.0) / 3.0;
+            self.text(
+                "Drop on an action",
+                &self.f.big_c,
+                16.0,
+                13.0,
+                w - 32.0,
+                24.0,
+                self.cc(self.fg(), 0.97),
+            );
+            for (i, action) in [actions[0], None, actions[1]].into_iter().enumerate() {
+                let x = 16.0 + i as f32 * (width + 8.0);
+                let (label, accent, hovered) = match action {
+                    Some((label, op)) => {
+                        self.hit(x, 46.0, width, 49.0, Action::DropTarget(op));
+                        (label, self.fg(), m.drop_hover == Some(op))
+                    }
+                    None if i == 1 => ("Keep", PURPLE, m.drop_hover.is_none()),
+                    None => continue,
+                };
+                self.fill_rr(
+                    x,
+                    46.0,
+                    width,
+                    49.0,
+                    10.0,
+                    self.cc(accent, if hovered { 0.26 } else { 0.12 }),
+                );
+                self.text(
+                    label,
+                    &self.f.btn,
+                    x + 4.0,
+                    46.0,
+                    width - 8.0,
+                    49.0,
+                    self.cc(self.fg(), 0.98),
+                );
+            }
+            return;
+        }
         let t = self.t.get();
         let pulse = (t * 3.0).sin() * 0.5 + 0.5;
         self.fill_rr(

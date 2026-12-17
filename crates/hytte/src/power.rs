@@ -1,7 +1,7 @@
 //! Laptop battery + Windows power mode.
 //! Percent / AC from GetSystemPowerStatus, charge rate from the battery
-//! device's IOCTL_BATTERY_QUERY_STATUS, power mode via the (undocumented but
-//! stable) powrprof overlay-scheme exports, resolved at runtime.
+//! device's IOCTL_BATTERY_QUERY_STATUS, and the user-configured AC/DC power
+//! mode via PowrProf, resolved at runtime.
 //! The worker sleeps until Windows reports a change (`poke`): the window forwards
 //! power-setting broadcasts, and the effective-power-mode callback is registered here.
 
@@ -107,11 +107,16 @@ pub fn read() -> Option<Battery> {
     }
 }
 
-pub fn set_mode(m: Mode) {
+pub fn set_mode(m: Mode, plugged: bool) -> bool {
     #[cfg(windows)]
-    imp::set_mode(m);
+    {
+        imp::set_mode(m, plugged)
+    }
     #[cfg(not(windows))]
-    let _ = m;
+    {
+        let _ = (m, plugged);
+        false
+    }
 }
 
 #[cfg(windows)]
@@ -131,49 +136,75 @@ mod imp {
     const BALANCED: GUID = GUID::zeroed();
     const PERFORMANCE: GUID = GUID::from_u128(0xded574b5_45a0_4f42_8737_46345c09c238);
 
+    type GetMode = unsafe extern "system" fn(*mut GUID) -> u32;
+    type SetMode = unsafe extern "system" fn(*const GUID) -> u32;
     type GetOverlay = unsafe extern "system" fn(*mut GUID) -> u32;
     type SetOverlay = unsafe extern "system" fn(GUID) -> u32;
 
-    /// powrprof's overlay-scheme exports, resolved once (the DLL stays loaded).
-    struct Overlay {
-        get: Option<GetOverlay>,
-        set: Option<SetOverlay>,
+    /// Power mode exports, resolved once (the DLL stays loaded). The current user-configured
+    /// AC/DC APIs are preferred; overlay exports remain a fallback for older Windows 11 builds.
+    struct PowerApi {
+        get_ac: Option<GetMode>,
+        get_dc: Option<GetMode>,
+        set_ac: Option<SetMode>,
+        set_dc: Option<SetMode>,
+        get_actual: Option<GetOverlay>,
+        set_actual: Option<SetOverlay>,
     }
 
-    fn overlay() -> &'static Overlay {
-        static O: std::sync::OnceLock<Overlay> = std::sync::OnceLock::new();
-        O.get_or_init(|| unsafe {
+    fn api() -> &'static PowerApi {
+        static API: std::sync::OnceLock<PowerApi> = std::sync::OnceLock::new();
+        API.get_or_init(|| unsafe {
             let Ok(lib) = LoadLibraryW(w!("powrprof.dll")) else {
-                return Overlay {
-                    get: None,
-                    set: None,
+                return PowerApi {
+                    get_ac: None,
+                    get_dc: None,
+                    set_ac: None,
+                    set_dc: None,
+                    get_actual: None,
+                    set_actual: None,
                 };
             };
-            Overlay {
-                get: GetProcAddress(lib, s!("PowerGetActualOverlayScheme"))
+            PowerApi {
+                get_ac: GetProcAddress(lib, s!("PowerGetUserConfiguredACPowerMode"))
+                    .map(|f| std::mem::transmute::<_, GetMode>(f)),
+                get_dc: GetProcAddress(lib, s!("PowerGetUserConfiguredDCPowerMode"))
+                    .map(|f| std::mem::transmute::<_, GetMode>(f)),
+                set_ac: GetProcAddress(lib, s!("PowerSetUserConfiguredACPowerMode"))
+                    .map(|f| std::mem::transmute::<_, SetMode>(f)),
+                set_dc: GetProcAddress(lib, s!("PowerSetUserConfiguredDCPowerMode"))
+                    .map(|f| std::mem::transmute::<_, SetMode>(f)),
+                get_actual: GetProcAddress(lib, s!("PowerGetActualOverlayScheme"))
                     .map(|f| std::mem::transmute::<_, GetOverlay>(f)),
-                set: GetProcAddress(lib, s!("PowerSetActiveOverlayScheme"))
+                set_actual: GetProcAddress(lib, s!("PowerSetActiveOverlayScheme"))
                     .map(|f| std::mem::transmute::<_, SetOverlay>(f)),
             }
         })
     }
 
-    fn mode() -> Mode {
+    fn mode_from_guid(g: GUID) -> Mode {
+        if g == SAVER {
+            Mode::Saver
+        } else if g == PERFORMANCE {
+            Mode::Performance
+        } else {
+            Mode::Balanced
+        }
+    }
+
+    fn mode(plugged: bool) -> Mode {
         unsafe {
-            let Some(f) = overlay().get else {
-                return Mode::Balanced;
-            };
             let mut g = GUID::zeroed();
-            if f(&mut g) != 0 {
-                return Mode::Balanced;
+            let get = if plugged { api().get_ac } else { api().get_dc };
+            if get.is_some_and(|f| f(&mut g) == 0) {
+                return mode_from_guid(g);
             }
-            if g == SAVER {
-                Mode::Saver
-            } else if g == PERFORMANCE {
-                Mode::Performance
-            } else {
-                Mode::Balanced
+            if let Some(get) = api().get_actual {
+                if get(&mut g) == 0 {
+                    return mode_from_guid(g);
+                }
             }
+            Mode::Balanced
         }
     }
 
@@ -198,16 +229,18 @@ mod imp {
         }
     }
 
-    pub fn set_mode(m: Mode) {
+    pub fn set_mode(m: Mode, plugged: bool) -> bool {
         unsafe {
-            let Some(f) = overlay().set else {
-                return;
-            };
-            f(match m {
+            let guid = match m {
                 Mode::Saver => SAVER,
                 Mode::Balanced => BALANCED,
                 Mode::Performance => PERFORMANCE,
-            });
+            };
+            let set = if plugged { api().set_ac } else { api().set_dc };
+            if set.is_some_and(|set| set(&guid) == 0) {
+                return true;
+            }
+            api().set_actual.is_some_and(|set| set(guid) == 0)
         }
     }
 
@@ -224,7 +257,7 @@ mod imp {
             pct: st.BatteryLifePercent,
             plugged,
             watts,
-            mode: mode(),
+            mode: mode(plugged),
             // Seconds, u32::MAX when unknown; rounded to 5 min so it doesn't wake the UI every tick.
             mins_left: (!plugged && st.BatteryLifeTime != u32::MAX)
                 .then(|| (st.BatteryLifeTime / 60 + 2) / 5 * 5)
@@ -339,6 +372,19 @@ mod imp {
             })();
             let _ = CloseHandle(h);
             out
+        }
+    }
+
+    #[cfg(test)]
+    mod mode_tests {
+        use super::*;
+
+        #[test]
+        fn windows_power_mode_guids_map_to_the_matching_controls() {
+            assert_eq!(mode_from_guid(SAVER), Mode::Saver);
+            assert_eq!(mode_from_guid(BALANCED), Mode::Balanced);
+            assert_eq!(mode_from_guid(PERFORMANCE), Mode::Performance);
+            assert_eq!(mode_from_guid(GUID::from_u128(1)), Mode::Balanced);
         }
     }
 }

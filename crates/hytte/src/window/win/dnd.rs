@@ -7,6 +7,35 @@ use super::*;
 #[windows::core::implement(IDropTarget)]
 pub(super) struct Target {
     shared: Arc<Shared>,
+    payload: std::cell::RefCell<Option<(DropJob, crate::drop::DropKind)>>,
+    hovered: std::cell::Cell<Option<crate::transforms::Conv>>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct DropHit {
+    pub rect: (f32, f32, f32, f32),
+    pub op: crate::transforms::Conv,
+}
+
+fn drop_action(
+    targets: [Option<DropHit>; 2],
+    kind: crate::drop::DropKind,
+    pt: &POINTL,
+) -> Option<crate::transforms::Conv> {
+    let (x, y) = (pt.x as f32, pt.y as f32);
+    targets.into_iter().flatten().find_map(|hit| {
+        let (l, t, r, b) = hit.rect;
+        (x >= l
+            && x < r
+            && y >= t
+            && y < b
+            && kind
+                .actions()
+                .into_iter()
+                .flatten()
+                .any(|(_, op)| op == hit.op))
+        .then_some(hit.op)
+    })
 }
 
 pub(super) fn query(data: &IDataObject, fmt: u16) -> FORMATETC {
@@ -30,7 +59,7 @@ pub(super) fn accepts(data: &IDataObject) -> bool {
     }
 }
 
-pub(super) fn extract(data: &IDataObject) -> DropJob {
+fn extract(data: &IDataObject, max_text_units: usize) -> DropJob {
     let mut job = DropJob {
         paths: vec![],
         text: None,
@@ -40,7 +69,7 @@ pub(super) fn extract(data: &IDataObject) -> DropJob {
         if let Ok(mut stg) = data.GetData(&query(data, CF_HDROP)) {
             let h = windows::Win32::UI::Shell::HDROP(stg.u.hGlobal.0);
             let n = DragQueryFileW(h, 0xFFFF_FFFF, None);
-            for i in 0..n {
+            for i in 0..n.min(256) {
                 let len = DragQueryFileW(h, i, None) as usize;
                 let mut buf = vec![0u16; len + 1];
                 let got = DragQueryFileW(h, i, Some(&mut buf)) as usize;
@@ -51,13 +80,14 @@ pub(super) fn extract(data: &IDataObject) -> DropJob {
         if job.paths.is_empty() {
             if let Ok(mut stg) = data.GetData(&query(data, CF_UNICODETEXT)) {
                 let h = stg.u.hGlobal;
+                use windows::Win32::System::Memory::GlobalSize;
+                let n = (GlobalSize(h) / 2).min(max_text_units);
                 let p = GlobalLock(h) as *const u16;
                 if !p.is_null() {
-                    let mut len = 0;
-                    while *p.add(len) != 0 && len < 4 * 1024 * 1024 {
-                        len += 1;
+                    let units = std::slice::from_raw_parts(p, n);
+                    if let Some(end) = units.iter().position(|&c| c == 0) {
+                        job.text = Some(String::from_utf16_lossy(&units[..end]));
                     }
-                    job.text = Some(String::from_utf16_lossy(std::slice::from_raw_parts(p, len)));
                     let _ = GlobalUnlock(h);
                 }
                 ReleaseStgMedium(&mut stg);
@@ -76,23 +106,44 @@ impl IDropTarget_Impl for Target_Impl {
         _pt: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
-        let ok = data.as_ref().is_some_and(accepts);
+        *self.shared.drop_targets.lock().unwrap() = [None; 2];
+        self.hovered.set(None);
+        let supported = data.as_ref().filter(|d| accepts(d));
+        let payload = supported
+            .map(|d| extract(d, 2301))
+            .filter(|job| !job.paths.is_empty() || job.text.is_some())
+            .map(|job| {
+                let kind = job.kind();
+                (job, kind)
+            });
+        let ok = supported.is_some();
         unsafe {
             if !effect.is_null() {
                 *effect = if ok { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
             }
         }
         if ok {
-            push_event(&self.shared, UiEvent::DragEnter);
+            let kind = payload
+                .as_ref()
+                .map_or(crate::drop::DropKind::Keep, |(_, kind)| *kind);
+            push_event(&self.shared, UiEvent::DragEnter(kind));
         }
+        self.payload.replace(payload);
         Ok(())
     }
     fn DragOver(
         &self,
         _k: MODIFIERKEYS_FLAGS,
-        _pt: &POINTL,
+        pt: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
+        if let Some((_, kind)) = self.payload.borrow().as_ref() {
+            let targets = *self.shared.drop_targets.lock().unwrap();
+            let op = drop_action(targets, *kind, pt);
+            if self.hovered.replace(op) != op {
+                push_event(&self.shared, UiEvent::DragHover(op));
+            }
+        }
         unsafe {
             if !effect.is_null() && *effect != DROPEFFECT_NONE {
                 *effect = DROPEFFECT_COPY;
@@ -101,6 +152,8 @@ impl IDropTarget_Impl for Target_Impl {
         Ok(())
     }
     fn DragLeave(&self) -> windows::core::Result<()> {
+        self.payload.take();
+        *self.shared.drop_targets.lock().unwrap() = [None; 2];
         push_event(&self.shared, UiEvent::DragLeave);
         Ok(())
     }
@@ -108,18 +161,31 @@ impl IDropTarget_Impl for Target_Impl {
         &self,
         data: windows::core::Ref<IDataObject>,
         _k: MODIFIERKEYS_FLAGS,
-        _pt: &POINTL,
+        pt: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
+        let payload = self.payload.take().or_else(|| {
+            let data = data.as_ref().filter(|d| accepts(d))?;
+            let job = extract(data, 4 * 1024 * 1024);
+            (!job.paths.is_empty() || job.text.is_some())
+                .then_some((job, crate::drop::DropKind::Keep))
+        });
         unsafe {
             if !effect.is_null() {
-                *effect = DROPEFFECT_COPY;
+                *effect = if payload.is_some() {
+                    DROPEFFECT_COPY
+                } else {
+                    DROPEFFECT_NONE
+                };
             }
         }
         push_event(&self.shared, UiEvent::DragLeave);
-        if let Some(d) = data.as_ref() {
-            let job = extract(d);
-            if !job.paths.is_empty() || job.text.is_some() {
+        let targets = std::mem::take(&mut *self.shared.drop_targets.lock().unwrap());
+        if let Some((mut job, kind)) = payload {
+            job.op = drop_action(targets, kind, pt);
+            if job.op.is_some() {
+                let _ = self.shared.drop_tx.send(job);
+            } else {
                 push_event(&self.shared, UiEvent::ShelfAdd(job));
             }
         }
@@ -129,7 +195,12 @@ impl IDropTarget_Impl for Target_Impl {
 
 pub(super) fn register_drop_target(hwnd: HWND, shared: Arc<Shared>) {
     unsafe {
-        let t: IDropTarget = Target { shared }.into();
+        let t: IDropTarget = Target {
+            shared,
+            payload: Default::default(),
+            hovered: Default::default(),
+        }
+        .into();
         let _ = RegisterDragDrop(hwnd, &t);
     }
 }
@@ -187,4 +258,28 @@ pub(super) fn lo(l: LPARAM) -> i32 {
 }
 pub(super) fn hi(l: LPARAM) -> i32 {
     ((l.0 >> 16) & 0xFFFF) as i16 as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{drop::DropKind, transforms::Conv};
+
+    #[test]
+    fn screen_point_activates_only_the_visible_payload_action() {
+        let hits = [
+            Some(DropHit {
+                rect: (-114.0, 46.0, -20.0, 95.0),
+                op: Conv::Ocr,
+            }),
+            None,
+        ];
+        let target = POINTL { x: -75, y: 75 };
+        assert_eq!(drop_action(hits, DropKind::Image, &target), Some(Conv::Ocr));
+        assert_eq!(drop_action(hits, DropKind::Keep, &target), None);
+        assert_eq!(
+            drop_action(hits, DropKind::Image, &POINTL { x: -20, y: 75 }),
+            None
+        );
+    }
 }

@@ -11,11 +11,15 @@ impl Renderer {
     /// turned back halfway just turns back).
     pub(super) fn tab_strip(&self, fr: &Frame, w: f32, h: f32, fit: f32) {
         let (m, an) = (fr.model, fr.anim);
-        if !m.tabs() {
-            return;
-        }
         let live = Panel::of(an.scene).is_some();
         let gone = an.prev != an.scene && Panel::of(an.prev).is_some();
+        if !live && !gone {
+            return;
+        }
+        let ps = m.panels();
+        if ps.len() < 2 {
+            return;
+        }
         let (c, o) = (an.content(), an.out());
         // Fade with the pane when the strip arrives or leaves; stay solid between two panes.
         let a = match (live, gone) {
@@ -31,7 +35,6 @@ impl Renderer {
         }
         unsafe { self.rt.SetTransform(&mat(self.scale, self.ox.get(), 0.0)) };
         self.ca.set(a * fit);
-        let ps = m.panels();
         // The pane on screen, not the selection: the timer setup card is no pane at all.
         let on = |s: Scene| Panel::of(s).filter(|p| ps.contains(p));
         let cur = on(an.scene);

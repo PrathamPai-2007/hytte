@@ -10,6 +10,7 @@ pub enum Field {
     Place,
     /// The Ask pane's question.
     Ask,
+    Search,
 }
 
 /// Rows of notes or to-dos shown before the list scrolls.
@@ -26,6 +27,7 @@ impl Model {
         self.todo_edit = crate::textedit::TextEdit::new(crate::jot::MAX_CHARS);
         self.place_edit = crate::textedit::TextEdit::new(80);
         self.ask_edit = crate::textedit::TextEdit::new(400);
+        self.search_edit = crate::textedit::TextEdit::new(96);
         self.note_keep = false;
     }
 
@@ -35,6 +37,7 @@ impl Model {
             Field::Todo => &mut self.todo_edit,
             Field::Place => &mut self.place_edit,
             Field::Ask => &mut self.ask_edit,
+            Field::Search => &mut self.search_edit,
         }
     }
 
@@ -44,6 +47,7 @@ impl Model {
             Field::Todo => &self.todo_edit,
             Field::Place => &self.place_edit,
             Field::Ask => &self.ask_edit,
+            Field::Search => &self.search_edit,
         }
     }
 
@@ -54,7 +58,7 @@ impl Model {
         let kind = match f {
             Field::Note => Kind::Note,
             Field::Todo => Kind::Todo,
-            Field::Place | Field::Ask => return false,
+            Field::Place | Field::Ask | Field::Search => return false,
         };
         let text = self.edit_ref(f).text().to_string();
         let now = crate::timer::now_ms();

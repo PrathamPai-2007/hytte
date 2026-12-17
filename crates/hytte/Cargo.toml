@@ -10,7 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 hytte-proto = { path = "../proto" }
-windows = { workspace = true }
+windows = { workspace = true, features = ["Win32_Devices_Display", "Win32_System_Wmi", "Win32_System_Rpc"] }
 windows-core = "0.62.2"
 # The collections the Bluetooth watcher passes to WinRT (already in the tree through `windows`).
 windows-collections = "0.3"

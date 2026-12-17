@@ -2,7 +2,41 @@
 
 use super::*;
 
+fn back_panel(current: Panel, search_return: &mut Option<Panel>) -> Panel {
+    if current == Panel::Search {
+        search_return.take().unwrap_or(Panel::Home)
+    } else {
+        Panel::Home
+    }
+}
+
+pub(super) struct PendingAsk {
+    pub id: u64,
+    pub summary: String,
+    pub arrival: Instant,
+    pub terminal: Option<(String, Instant)>,
+    /// Dropping this sender hands control back to the agent's own prompt.
+    pub reply: Sender<bool>,
+}
+
 impl Ui {
+    fn update_project_store(
+        &mut self,
+        edit: impl FnOnce(&mut crate::ui_state::ProjectStore) -> bool,
+    ) -> bool {
+        let mut store = self.model.project_store.clone();
+        self.model.project_problem = if !edit(&mut store) {
+            Some("Project limit reached")
+        } else if let Err(error) = store.save(&crate::ui_state::project_path()) {
+            crate::logging::line(&format!("projects: {error}"));
+            Some("Could not save")
+        } else {
+            self.model.project_store = store;
+            None
+        };
+        self.model.project_problem.is_none()
+    }
+
     pub(super) fn run_action(&mut self, hwnd: HWND, a: Action) {
         match a {
             Action::BrowsePacks | Action::PackInfo(_) | Action::InstallPack(_) => {}
@@ -16,7 +50,7 @@ impl Ui {
                 self.model.dismiss_chip();
                 if was_ask {
                     if let Some(a) = self.asks.front() {
-                        let s = a.1.clone();
+                        let s = a.summary.clone();
                         self.model
                             .log_event("ask_answered", "", &format!("dismissed: {s}"));
                     }
@@ -74,6 +108,199 @@ impl Ui {
                 }
             }
             Action::SelectPanel(p) => self.select_panel(p),
+            Action::Back => {
+                self.model.end_typing();
+                let target = back_panel(self.model.panel(), &mut self.search_return);
+                self.select_panel(target);
+            }
+            Action::DropTarget(_) => {}
+            Action::OpenInbox(focus_only) => {
+                if !self.model.panes.inbox {
+                    return;
+                }
+                self.model.timer_done = None;
+                self.select_panel(Panel::Inbox);
+                self.model.inbox.focus_only = focus_only;
+                self.hover = true;
+            }
+            Action::InboxPage(by) => {
+                let (first, _, _) = self.model.inbox_page();
+                let last = self.model.inbox_count().saturating_sub(1);
+                let page = crate::ui_state::INBOX_PAGE;
+                self.model.inbox.first = first
+                    .saturating_add_signed(by as isize * page as isize)
+                    .min(last / page * page);
+            }
+            Action::InboxTask(id, action) => {
+                use crate::ui_state::InboxTaskAction::*;
+                if let Some(task) = self.model.inbox_task(&id) {
+                    match action {
+                        Terminal => {
+                            if let Some(pid) = task.pid {
+                                self.run_action(hwnd, Action::FocusTerminal(pid, id));
+                                return;
+                            }
+                        }
+                        CopyError if task.failed() && !task.stderr.is_empty() => {
+                            set_clipboard(hwnd, &task.stderr.join("\n"));
+                        }
+                        Rerun if task.failed() && task.rerunnable() => self.rerun(&id),
+                        _ => {}
+                    }
+                }
+            }
+            Action::InboxTerminal(id, started) => {
+                if self
+                    .model
+                    .inbox_task(&id)
+                    .is_some_and(|task| task.started == started)
+                {
+                    self.run_action(
+                        hwnd,
+                        Action::InboxTask(id, crate::ui_state::InboxTaskAction::Terminal),
+                    );
+                    return;
+                }
+            }
+            Action::InboxFile(path, shelve) => {
+                if path.is_file() {
+                    if shelve {
+                        self.chip_action(ChipAction::Shelve(path));
+                    } else {
+                        self.run_action(hwnd, Action::OpenPath(path));
+                        return;
+                    }
+                } else {
+                    self.model.inbox.file_missing(&path);
+                }
+            }
+            Action::OpenSearch => {
+                self.toggle_search(hwnd);
+                return;
+            }
+            Action::SearchResult(action) => {
+                self.activate_search(hwnd, *action);
+                return;
+            }
+            Action::SearchFocus(minutes) => {
+                self.start_timer(crate::timer::TimerKind::Focus, minutes)
+            }
+            Action::SearchMic(muted) => {
+                if muted != self.model.mic_muted {
+                    self.toggle_mic();
+                }
+            }
+            Action::Projects(root) => {
+                self.select_panel(Panel::Projects);
+                self.model.project_selected = root;
+                self.model.project_picking = false;
+                self.model.project_first = 0;
+                self.model.project_problem = None;
+                self.hover = true;
+            }
+            Action::ProjectCreate => match super::project_picker::pick_folder(hwnd) {
+                Ok(Some(path)) => {
+                    let picked = path.to_string_lossy();
+                    let key = self
+                        .model
+                        .projects()
+                        .keys()
+                        .find(|key| {
+                            key.trim_end_matches(['\\', '/'])
+                                .eq_ignore_ascii_case(picked.trim_end_matches(['\\', '/']))
+                        })
+                        .map(|key| (*key).to_owned())
+                        .unwrap_or_else(|| picked.into_owned());
+                    if self.update_project_store(|store| store.create_project(&key)) {
+                        self.select_panel(Panel::Projects);
+                        self.model.project_selected = Some(key);
+                        self.model.project_picking = false;
+                        self.model.project_first = 0;
+                        self.hover = true;
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    crate::logging::line(&format!("projects: folder picker: {error}"));
+                    self.model.project_problem = Some("Could not choose folder");
+                }
+            },
+            Action::ProjectPage(by) => {
+                self.model.project_first = self
+                    .model
+                    .project_first
+                    .saturating_add_signed(by as isize * crate::ui_state::PROJECT_PAGE as isize);
+            }
+            Action::ProjectPick(picking) => {
+                self.model.project_picking = picking;
+                self.model.project_first = 0;
+            }
+            Action::ProjectPin(key) => {
+                if self.model.projects().contains_key(key.as_str()) {
+                    self.update_project_store(|store| store.toggle_project(&key));
+                }
+            }
+            Action::ProjectAttach(key, item) => {
+                use crate::ui_state::Attachment::*;
+                let exists = match item {
+                    Note(id) => self
+                        .model
+                        .jot
+                        .items
+                        .iter()
+                        .any(|n| n.id == id && n.expires_ms.is_none()),
+                    File(id) => self.model.shelf.iter().any(|f| f.id == id),
+                };
+                let attached = self
+                    .model
+                    .project_store
+                    .pins
+                    .get(&key)
+                    .is_some_and(|items| items.contains(&item));
+                if exists || attached {
+                    self.update_project_store(|store| store.toggle_attachment(&key, item));
+                }
+            }
+            Action::ProjectOpen(item) => {
+                use crate::ui_state::Attachment::*;
+                match item {
+                    Note(id) => {
+                        if let Some(note) = self.model.jot.items.iter().find(|n| n.id == id) {
+                            set_clipboard(hwnd, &note.text);
+                        }
+                    }
+                    File(id) => {
+                        if let Some(file) = self.model.shelf.iter().find(|f| f.id == id) {
+                            if file.path.exists() {
+                                self.run_action(hwnd, Action::OpenPath(file.path.clone()));
+                                return;
+                            }
+                            self.model.project_problem = Some("File unavailable");
+                        }
+                    }
+                }
+            }
+            Action::SearchPin(shortcut) => {
+                self.update_project_store(|store| {
+                    if let Some(i) = store.shortcuts.iter().position(|&key| key == shortcut) {
+                        store.shortcuts.remove(i);
+                    } else {
+                        store.shortcuts.push(shortcut);
+                    }
+                    true
+                });
+            }
+            Action::OpenLivePort(port, pid) => {
+                if self
+                    .model
+                    .ports
+                    .iter()
+                    .any(|p| p.port == port && p.pid == pid)
+                {
+                    self.run_action(hwnd, Action::OpenPort(port));
+                    return;
+                }
+            }
             Action::Field(f) => self.click_field(hwnd, f),
             Action::NoteKeep(k) => self.model.note_keep = k,
             Action::ToggleJot(id) => {
@@ -205,6 +432,7 @@ impl Ui {
             }
             // Dragged: handled by `scrub_to`.
             Action::Opacity
+            | Action::Brightness
             | Action::Glow
             | Action::Hue
             | Action::Vivid
@@ -233,7 +461,13 @@ impl Ui {
             Action::Rerun(id) => self.rerun(&id),
             Action::ShelfScroll(by) => self.model.scroll_shelf(by),
             Action::SetPowerMode(m) => {
-                crate::power::set_mode(m);
+                let plugged = self.model.power.is_some_and(|power| power.plugged);
+                if !crate::power::set_mode(m, plugged) {
+                    let now = Instant::now();
+                    let mut c = Chip::new("Windows couldn't change the power mode", now);
+                    c.tone = crate::ui_state::Tone::Warn;
+                    self.model.interrupt(c, now);
+                }
                 self.model.power = crate::power::read();
             }
             Action::FocusMedia(app) => crate::proc::focus_app(&app),
@@ -385,13 +619,13 @@ impl Ui {
                 if !crate::ui_state::ask_click_ready(self.ask_shown, Instant::now()) {
                     return;
                 }
-                if let Some(i) = self.asks.iter().position(|a| a.0 == id) {
+                if let Some(i) = self.asks.iter().position(|a| a.id == id) {
                     let what = if allow { "allowed" } else { "denied" };
-                    let s = self.asks[i].1.clone();
+                    let s = self.asks[i].summary.clone();
                     self.model
                         .log_event("ask_answered", "", &format!("{what}: {s}"));
-                    if let Some((.., reply)) = self.asks.remove(i) {
-                        let _ = reply.send(allow);
+                    if let Some(ask) = self.asks.remove(i) {
+                        let _ = ask.reply.send(allow);
                     }
                 }
                 self.model.dismiss_chip();
@@ -709,15 +943,28 @@ impl Ui {
             return;
         }
         let wait = Duration::from_secs(hytte_proto::ASK_WAIT_SECS);
-        self.asks.retain(|a| now.duration_since(a.2) < wait);
-        let Some((id, summary, at, _)) = self.asks.front() else {
+        self.asks.retain(|a| {
+            if now.duration_since(a.arrival) < wait {
+                return true;
+            }
+            self.model.inbox.record(crate::ui_state::Outcome {
+                key: crate::ui_state::OutcomeKey::Approval(a.id),
+                text: "Agent approval".into(),
+                status: "Expired · check terminal",
+                tone: crate::ui_state::Tone::Warn,
+                at: now,
+                terminal: a.terminal.clone(),
+            });
+            false
+        });
+        let Some(ask) = self.asks.front() else {
             return;
         };
         let summary = match self.asks.len() {
-            1 => summary.clone(),
-            n => format!("(1/{n}) {summary}"),
+            1 => ask.summary.clone(),
+            n => format!("(1/{n}) {}", ask.summary),
         };
-        let mut c = Chip::new(summary, *at);
+        let mut c = Chip::new(summary, ask.arrival);
         c.tone = crate::ui_state::Tone::Warn;
         c.hold = wait;
         c.prio = crate::ui_state::Prio::Ask;
@@ -730,11 +977,34 @@ impl Ui {
             self.model.requeue_card();
         }
         c.extra = vec![
-            ("Allow".into(), ChipAction::Answer(*id, true)),
-            ("Deny".into(), ChipAction::Answer(*id, false)),
+            ("Allow".into(), ChipAction::Answer(ask.id, true)),
+            ("Deny".into(), ChipAction::Answer(ask.id, false)),
         ];
         self.model.chip = Some(c);
         self.model.chip_armed = None;
         self.ask_shown = Some(now);
+    }
+}
+
+#[cfg(test)]
+mod navigation_tests {
+    use super::*;
+
+    #[test]
+    fn search_back_returns_to_the_pane_it_was_opened_from() {
+        let mut previous = Some(Panel::Projects);
+        assert_eq!(back_panel(Panel::Search, &mut previous), Panel::Projects);
+        assert_eq!(previous, None);
+    }
+
+    #[test]
+    fn search_back_without_a_previous_pane_returns_home() {
+        assert_eq!(back_panel(Panel::Search, &mut None), Panel::Home);
+    }
+
+    #[test]
+    fn inbox_and_projects_back_return_home() {
+        assert_eq!(back_panel(Panel::Inbox, &mut None), Panel::Home);
+        assert_eq!(back_panel(Panel::Projects, &mut None), Panel::Home);
     }
 }

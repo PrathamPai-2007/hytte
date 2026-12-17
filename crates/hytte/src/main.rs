@@ -15,6 +15,8 @@ mod agents;
 mod animation;
 mod bluetooth;
 mod breaks;
+#[cfg(windows)]
+mod brightness;
 mod calendar;
 mod cli;
 mod clipboard;

@@ -4,15 +4,16 @@
 
 <img src="../docs/img/home.png" alt="The Home pane" width="300">
 
-The Home pane has four tiles, a volume bar and the settings gear.
+The Home pane has four compact quick controls: **Mic**, **Awake**, **Timer** and **Search**. Volume and brightness controls sit below, with **Inbox**, **Projects** and **Settings** along the bottom. Inbox and Projects dim and become unavailable while empty; they become clickable as soon as content is available. Inbox and Projects have a **Back** button. Search returns to the pane you opened it from.
 
 | Control | Does |
 |---|---|
 | **Mic** | Mutes every microphone. A red lock stays on the pill. |
-| **Sound** | Mutes your speakers. Scroll over it to change the volume. |
+| Speaker icon | Mutes your speakers. Scroll over it to change the volume. |
 | **Awake** | Keeps the PC awake. Click to cycle: off, one hour, on. |
 | **Timer** | Opens the timer card. |
 | Volume bar | Drag or scroll to change the volume. |
+| **Brightness** | Changes the display the pill is on. Drag and release, scroll, or focus the slider with Tab and press an arrow key. Hytte shows when the display does not expose a brightness control. |
 | ▾ on the volume bar | Shows a volume bar for each app making sound. |
 
 ## Music

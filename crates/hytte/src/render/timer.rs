@@ -300,15 +300,27 @@ impl Renderer {
         }
         // What was held back during a focus session, said once.
         let note_y = if let Some(s) = &m.focus_summary {
-            self.text(
-                s,
-                &self.f.small,
-                75.0,
-                56.0,
-                w - 90.0,
-                16.0,
-                self.cc(AMBER, 0.95),
-            );
+            if m.panes.inbox {
+                self.button(
+                    s,
+                    75.0,
+                    54.0,
+                    w - 90.0,
+                    24.0,
+                    AMBER,
+                    Action::OpenInbox(true),
+                );
+            } else {
+                self.text(
+                    s,
+                    &self.f.small,
+                    75.0,
+                    56.0,
+                    w - 90.0,
+                    16.0,
+                    self.cc(AMBER, 0.95),
+                );
+            }
             86.0
         } else {
             70.0

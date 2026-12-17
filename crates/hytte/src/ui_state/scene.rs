@@ -17,6 +17,9 @@ pub enum Panel {
     Weather,
     /// One question for your own Ollama (`[ai]`), answered in the pane.
     Ask,
+    Inbox,
+    Search,
+    Projects,
     /// One of your `[[script_pane]]`s, by its place in the config (0..12).
     Script(u8),
 }
@@ -57,13 +60,16 @@ impl Panel {
             Panel::Todo => "To-do",
             Panel::Weather => "Weather",
             Panel::Ask => "Ask",
+            Panel::Inbox => "Inbox",
+            Panel::Search => "Search",
+            Panel::Projects => "Projects",
             // The tab shows the pane's own name ([`Model::panel_label`]).
             Panel::Script(_) => "Script",
         }
     }
 
     /// Every pane, in the order the tab strip has them until the user moves them.
-    pub const ALL: [Panel; 11 + crate::config::MAX_SCRIPT_PANES] = [
+    pub const ALL: [Panel; 12 + crate::config::MAX_SCRIPT_PANES] = [
         Panel::Shelf,
         Panel::Media,
         Panel::Home,
@@ -87,6 +93,7 @@ impl Panel {
         Panel::Script(9),
         Panel::Script(10),
         Panel::Script(11),
+        Panel::Inbox,
     ];
 
     /// The pane's name in `[panes]` (the switch `panes.<key>` and the `order` list).
@@ -103,6 +110,9 @@ impl Panel {
             Panel::Todo => "todo",
             Panel::Weather => "weather",
             Panel::Ask => "ask",
+            Panel::Inbox => "inbox",
+            Panel::Search => "search",
+            Panel::Projects => "projects",
             Panel::Script(i) => SCRIPT_KEYS[(i as usize).min(SCRIPT_KEYS.len() - 1)],
         }
     }
@@ -155,6 +165,9 @@ impl Panel {
             Scene::ExpTodo => Panel::Todo,
             Scene::ExpWeather => Panel::Weather,
             Scene::ExpAsk => Panel::Ask,
+            Scene::ExpInbox => Panel::Inbox,
+            Scene::ExpSearch => Panel::Search,
+            Scene::ExpProjects => Panel::Projects,
             Scene::ExpScript(i) => Panel::Script(i),
             _ => return None,
         })
@@ -200,6 +213,9 @@ pub enum Scene {
     ExpTodo,
     ExpWeather,
     ExpAsk,
+    ExpInbox,
+    ExpSearch,
+    ExpProjects,
     /// The card an Explain / Summarise / Shorten answer shows in.
     ExpAi,
     /// A script pane, by slot.
@@ -299,12 +315,12 @@ impl Model {
         if self.ask_shown() {
             v.push(Panel::Ask);
         }
+        if self.agent_count() > 0 {
+            v.push(Panel::Agents);
+        }
         // Terminal tasks and the dev servers they run share one pane.
         if self.panes.tasks && (self.shell_count() > 0 || !self.ports.is_empty()) {
             v.push(Panel::Tasks);
-        }
-        if self.agent_count() > 0 {
-            v.push(Panel::Agents);
         }
         if self.panes.timer && self.timer.is_some() {
             v.push(Panel::Timer);
@@ -317,6 +333,18 @@ impl Model {
                 .filter(|i| self.panes.script_on(*i))
                 .map(|i| Panel::Script(i as u8)),
         );
+        if self.panes.inbox && self.selected == Some(Panel::Inbox) {
+            v.push(Panel::Inbox);
+        }
+        if self.selected == Some(Panel::Search) {
+            v.push(Panel::Search);
+        }
+        if self.selected == Some(Panel::Projects) {
+            v.push(Panel::Projects);
+        }
+        if self.panes.order.is_empty() {
+            return v;
+        }
         let order = Panel::arranged(&self.panes.order);
         v.sort_by_key(|p| order.iter().position(|q| q == p));
         v
@@ -325,7 +353,10 @@ impl Model {
     /// Move the selection by `dir` panels (wraps); used by the mouse wheel.
     pub fn step_panel(&mut self, dir: i32) -> Panel {
         let ps = self.panels();
-        let i = ps.iter().position(|p| *p == self.panel()).unwrap_or(0) as i32;
+        let i = ps
+            .iter()
+            .position(|p| *p == self.panel_from(&ps))
+            .unwrap_or(0) as i32;
         let p = ps[(i + dir).rem_euclid(ps.len() as i32) as usize];
         self.selected = Some(p);
         p
@@ -349,6 +380,10 @@ impl Model {
 
     pub fn panel(&self) -> Panel {
         let ps = self.panels();
+        self.panel_from(&ps)
+    }
+
+    fn panel_from(&self, ps: &[Panel]) -> Panel {
         match self.selected {
             Some(p) if ps.contains(&p) => p,
             // Unpicked: what the collapsed pill shows (a task, music), else the quick controls,
@@ -388,7 +423,11 @@ impl Model {
         if self.drop_over {
             return Scene::ExpDrop;
         }
-        if self.chip.is_some() {
+        if self
+            .chip
+            .as_ref()
+            .is_some_and(|c| !self.browsing || c.waited_on || c.prio >= Prio::Card)
+        {
             return Scene::ExpChip;
         }
         // An answer you asked for waits below an agent's question but above everything else.
@@ -418,6 +457,9 @@ impl Model {
                 Panel::Todo => Scene::ExpTodo,
                 Panel::Weather => Scene::ExpWeather,
                 Panel::Ask => Scene::ExpAsk,
+                Panel::Inbox => Scene::ExpInbox,
+                Panel::Search => Scene::ExpSearch,
+                Panel::Projects => Scene::ExpProjects,
                 Panel::Script(i) => Scene::ExpScript(i),
             };
         }
@@ -461,7 +503,11 @@ impl Model {
     }
 
     pub(super) fn scene_size(&self, scene: Scene) -> (f64, f64) {
-        let tab = if self.tabs() { TAB_H as f64 } else { 0.0 };
+        let tab = if Panel::of(scene).is_some() && self.tabs() {
+            TAB_H as f64
+        } else {
+            0.0
+        };
         match scene {
             Scene::Sentinel => (96.0, 2.5),
             Scene::Idle => {
@@ -477,12 +523,15 @@ impl Model {
             Scene::CompactMedia => (240.0, 32.0),
             // Each pane leaves 12 px between its last element and the tab strip.
             Scene::ExpMedia => (380.0, 136.0 + tab),
-            Scene::ExpHome => (380.0, 130.0 + tab + self.apps_h()),
+            Scene::ExpHome => (380.0, 166.0 + tab + self.apps_h()),
             Scene::ExpPower => (380.0, 112.0 + tab),
             Scene::ExpNudge => (360.0, 56.0),
             Scene::ExpNotes | Scene::ExpTodo => (380.0, self.jot_h(scene) + tab),
             Scene::ExpWeather => (380.0, self.weather_h() + tab),
             Scene::ExpAsk => (380.0, self.ask_h() + tab),
+            Scene::ExpInbox => (380.0, self.inbox_height() + tab),
+            Scene::ExpSearch => (380.0, 203.0 + tab),
+            Scene::ExpProjects => (380.0, 265.0 + tab),
             Scene::ExpAi => (380.0, self.ai_card_h()),
             Scene::ExpScript(i) => (380.0, self.script_h(i) + tab),
             Scene::ExpDrop => (380.0, 116.0),
@@ -595,6 +644,9 @@ impl Model {
             | Scene::ExpTodo
             | Scene::ExpWeather
             | Scene::ExpAsk
+            | Scene::ExpInbox
+            | Scene::ExpSearch
+            | Scene::ExpProjects
             | Scene::ExpScript(_) => ([1.0; 3], 0.10),
             Scene::CompactTask | Scene::ExpTasks | Scene::ExpAgents => {
                 match self.primary().map(|t| t.event) {
@@ -614,14 +666,15 @@ impl Model {
         if scene == Scene::Sentinel {
             return false;
         }
-        self.tasks.iter().any(|t| {
-            self.visible(t)
-                && (t.running() || t.needs_input() || (t.failed() && t.fail_pulse(now) > 0.0))
-        })
+        (matches!(scene, Scene::CompactTask | Scene::ExpTasks | Scene::ExpAgents)
+            && self.tasks.iter().any(|t| {
+                self.visible(t)
+                    && (t.running() || t.needs_input() || (t.failed() && t.fail_pulse(now) > 0.0))
+            }))
             // Privacy dots only breathe while expanded; collapsed they are static
             // so an active camera/mic doesn't cost a 30 fps render loop.
             || (self.privacy_active() && !matches!(scene, Scene::Idle | Scene::CompactTask | Scene::CompactMedia | Scene::Sentinel))
-            || self.drop_over
+            || (self.drop_over && self.drop_kind == crate::drop::DropKind::Keep)
             || self.placing
             || scene == Scene::ExpCharge
             // The eye break's ring counts its 20 seconds down.

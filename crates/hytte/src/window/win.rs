@@ -31,6 +31,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 mod actions;
 mod ask;
+mod brightness;
 mod controls;
 mod dnd;
 mod events;
@@ -38,6 +39,7 @@ mod forecast;
 mod frame;
 mod input;
 mod mediactl;
+mod project_picker;
 mod scripts;
 mod shots;
 mod typing;
@@ -56,6 +58,7 @@ const HOTKEY_ID: i32 = 1;
 const MONITOR_HOTKEY_ID: i32 = 2;
 const NOTE_HOTKEY_ID: i32 = 3;
 const AI_HOTKEY_ID: i32 = 4;
+const SEARCH_HOTKEY_ID: i32 = 5;
 
 const T_DWELL: usize = 1;
 const T_COLLAPSE: usize = 2;
@@ -84,6 +87,7 @@ struct Shared {
     hwnd: AtomicIsize,
     ticker: OnceLock<std::thread::Thread>,
     drop_tx: Sender<DropJob>,
+    drop_targets: Mutex<[Option<dnd::DropHit>; 2]>,
 }
 
 static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
@@ -288,6 +292,7 @@ struct BubbleZone {
 
 struct Ui {
     cfg: Config,
+    brightness: brightness::Control,
     model: Model,
     anim: Anim,
     rend: Renderer,
@@ -333,6 +338,7 @@ struct Ui {
     tabs: Sender<crate::tabs::Cmd>,
     /// The left button is down over a clickable region.
     pressed: bool,
+    pressed_action: Option<Action>,
     /// When it went down: a click quicker than a frame still shows as pressed (`shows_pressed`).
     press_at: Option<Instant>,
     /// Resolved `[general] theme`.
@@ -342,6 +348,8 @@ struct Ui {
     /// Keyboard mode (opened by the hotkey): the pill is held open, has focus, and the
     /// window that had focus before is remembered to give it back.
     kb: Option<HWND>,
+    search_return: Option<Panel>,
+    monitor_follow_pending: bool,
     /// Which clickable region has keyboard focus.
     kb_focus: Option<usize>,
     /// Accumulated wheel delta (a notch is 120; precision wheels send fractions).
@@ -351,9 +359,7 @@ struct Ui {
     /// Sideways scroll (touchpad swipe, tilt wheel), turned into one page per gesture.
     swipe: crate::ui_state::Swipe,
     /// Agent asks waiting for an answer, oldest first; the front one is on the chip.
-    /// Each: id, summary, arrival, and where the answer goes. Dropping the sender sends
-    /// that agent back to its own terminal prompt.
-    asks: std::collections::VecDeque<(u64, String, Instant, Sender<bool>)>,
+    asks: std::collections::VecDeque<actions::PendingAsk>,
     /// When the current ask appeared on the chip: clicks right after are ignored.
     ask_shown: Option<Instant>,
     /// A newer version waiting for a free moment on the chip: (tag, note).
@@ -618,6 +624,7 @@ pub fn run_windows(
         hwnd: AtomicIsize::new(0),
         ticker: OnceLock::new(),
         drop_tx,
+        drop_targets: Mutex::new([None; 2]),
     });
     let _ = SHARED.set(shared.clone());
 
@@ -685,6 +692,7 @@ pub fn run_windows(
         anim.reduce = reduce_motion();
         let mut ui = Ui {
             cfg,
+            brightness: Default::default(),
             model: Model::default(),
             anim,
             rend,
@@ -727,10 +735,13 @@ pub fn run_windows(
             lyric_wheel: 0,
             swipe: Default::default(),
             pressed: false,
+            pressed_action: None,
             press_at: None,
             light: false,
             accent: None,
             kb: None,
+            search_return: None,
+            monitor_follow_pending: false,
             kb_focus: None,
             asks: Default::default(),
             ask_shown: None,
@@ -782,6 +793,8 @@ pub fn run_windows(
         ui.model.lyrics_still = !ui.cfg.media.lyrics_live;
         ui.model.skin = crate::skin::Skin::from_name(&ui.cfg.general.skin);
         ui.model.init_jot(&crate::jot::path());
+        ui.model.project_store =
+            crate::ui_state::ProjectStore::load(&crate::ui_state::project_path());
         ui.model.weather_place = crate::weather::Place::load();
         ui.model.imperial = crate::weather::imperial(&ui.cfg.weather.units);
         ui.model.apply_ai(&ui.cfg.ai.clone());

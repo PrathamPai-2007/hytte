@@ -923,26 +923,38 @@ impl Renderer {
             );
         }
         let ic = mix3(self.fg(), c, k);
-        self.glyph_l(icon, x + w / 2.0, y + 20.0, self.cc(ic, 0.95));
-        self.text(
-            label,
-            &self.f.btn,
-            x,
-            y + 33.0,
-            w,
-            14.0,
-            self.cc(self.fg(), 0.95),
-        );
-        let sc = mix3(GRAY, c, k);
-        self.text(
-            sub,
-            &self.f.small_c,
-            x,
-            y + 46.0,
-            w,
-            13.0,
-            self.cc(sc, 0.95),
-        );
+        if sub.is_empty() {
+            self.glyph_l(icon, x + w / 2.0, y + 20.0, self.cc(ic, 0.95));
+            self.text(
+                label,
+                &self.f.btn,
+                x,
+                y + 34.0,
+                w,
+                14.0,
+                self.cc(self.fg(), 0.95),
+            );
+        } else {
+            self.glyph_l(icon, x + w / 2.0, y + 17.0, self.cc(ic, 0.95));
+            self.text(
+                label,
+                &self.f.btn,
+                x,
+                y + 29.0,
+                w,
+                13.0,
+                self.cc(self.fg(), 0.95),
+            );
+            self.text(
+                sub,
+                &self.f.small_c,
+                x,
+                y + 41.0,
+                w,
+                12.0,
+                self.cc(mix3(self.fg(), c, k), 0.68 + 0.27 * k),
+            );
+        }
         self.unpress(saved);
     }
 }
