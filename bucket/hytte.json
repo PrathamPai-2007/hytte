@@ -6,11 +6,11 @@
     "architecture": {
         "64bit": {
             "url": "https://github.com/PrathamPai-2007/hytte/releases/download/v1.12.1/hytte-1.12.1-x64.zip",
-            "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+            "hash": "EB73AE5F1176F9EDCCF91CD82AA78F4F4950AA8818DF5F5E8CB58B3D63C9E885"
         },
         "arm64": {
             "url": "https://github.com/PrathamPai-2007/hytte/releases/download/v1.12.1/hytte-1.12.1-arm64.zip",
-            "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+            "hash": "D649059F0D3E6C7780245D64736EBF8E1B321AA05D053FB22AD4B8ED791780F8"
         }
     },
     "bin": "hytte.exe",
