@@ -120,6 +120,7 @@ const CARDS: [(&str, &[(&str, &str)]); 5] = [
             ("Panes", "Show and order"),
             ("Media", "Music"),
             ("Clipboard", "Clipboard"),
+            ("Inbox history", "Inbox history"),
             ("Ask (local AI)", "Ask (local AI)"),
             ("Timer", "Timer"),
             ("AI agents", "Coding agents"),
@@ -131,6 +132,7 @@ const CARDS: [(&str, &[(&str, &str)]); 5] = [
         "Alerts and reminders",
         &[
             ("Alerts", "Alerts"),
+            ("Notifications", "Notification rules"),
             ("Moments", "Devices"),
             ("Breaks", "Reminders"),
         ],
@@ -165,7 +167,6 @@ const RARE: &[&str] = &[
     "agent.quiet_after_secs",
     "shelf.max_items",
     "shelf.screenshot_secs",
-    "shelf.delete_after_paste",
     "shelf.remove_after_drag",
     "ports.poll_secs",
     "shell.threshold_ms",
@@ -323,6 +324,8 @@ pub fn help(key: &str) -> &'static str {
         "moments.privacy" => "A three-second card naming the app that starts using the camera or microphone. Not during Focus or quiet hours.",
         "panes.agents" => "Lists Claude Code, Codex and other coding agents in their own pane, apart from terminal tasks.",
         "panes.notes" => "Shows the Notes pane in the tab strip. Off by default.",
+        "panes.inbox_history" => "Keeps recent Inbox activity on this PC for seven days.",
+        "panes.inbox_keep_errors" => "Also saves masked command error output when Inbox history is on.",
         "panes.todo" => "Shows the To-do pane in the tab strip. Off by default.",
         "panes.weather" => "Shows the Weather pane in the tab strip.",
         "panes.ask" => "Shows the Ask pane in the tab strip. Off by default. It appears only while Ask is switched on under Ask (local AI).",
@@ -340,9 +343,9 @@ pub fn help(key: &str) -> &'static str {
         "shelf.max_items" => "The most items the shelf holds; the oldest drops off first.",
         "shelf.persist" => "Keeps shelf items after Hytte restarts.",
         "shelf.screenshot_secs" => "How long a screenshot stays on the shelf, in seconds. Keep never removes it.",
-        "shelf.delete_after_paste" => "Deletes the screenshot file about two seconds after you paste it somewhere.",
         "shelf.remove_after_drag" => "Takes an item off the shelf once you have dragged it out.",
         "shelf.screenshots" => "Adds new screenshots (Win+Shift+S, Print Screen) to the shelf.",
+        "notifications.presentation" => "Routes ordinary interruptions to the Inbox during presentations. Live approvals and timer alarms still appear.",
         "downloads.enabled" => "Shows a card when a file finishes downloading.",
         "calendar.enabled" => "Warns shortly before an event in your Windows calendar starts.",
         "calendar.lead_min" => "How many minutes before an event the warning appears.",
@@ -558,6 +561,21 @@ fn raw_table(c: &Config) -> Vec<Raw> {
             ],
         },
         Raw {
+            name: "Inbox history",
+            rows: vec![
+                sw(
+                    "Keep Inbox history for seven days",
+                    "panes.inbox_history",
+                    c.panes.inbox_history,
+                ),
+                sw(
+                    "Save masked command errors in history",
+                    "panes.inbox_keep_errors",
+                    c.panes.inbox_keep_errors,
+                ),
+            ],
+        },
+        Raw {
             name: "Clipboard",
             rows: vec![
                 sw(
@@ -746,11 +764,6 @@ fn raw_table(c: &Config) -> Vec<Raw> {
                     sh.screenshot_secs as i64,
                 ),
                 sw(
-                    "Delete a screenshot after pasting it",
-                    "shelf.delete_after_paste",
-                    sh.delete_after_paste,
-                ),
-                sw(
                     "Remove an item after dragging it out",
                     "shelf.remove_after_drag",
                     sh.remove_after_drag,
@@ -766,6 +779,60 @@ fn raw_table(c: &Config) -> Vec<Raw> {
                     sh.shelve_copied,
                 ),
             ],
+        },
+        Raw {
+            name: "Notifications",
+            rows: {
+                let options = [
+                    ("Interrupt", "interrupt"),
+                    ("Inbox", "inbox"),
+                    ("Mute", "mute"),
+                ];
+                let n = &c.notifications;
+                vec![
+                    sw(
+                        "Presentation mode",
+                        "notifications.presentation",
+                        n.presentation,
+                    ),
+                    pick_s(
+                        "Successful tasks",
+                        "notifications.completed",
+                        &options,
+                        n.completed.key(),
+                    ),
+                    pick_s(
+                        "Failed tasks",
+                        "notifications.failed",
+                        &options,
+                        n.failed.key(),
+                    ),
+                    pick_s(
+                        "Finished downloads",
+                        "notifications.downloads",
+                        &options,
+                        n.downloads.key(),
+                    ),
+                    pick_s(
+                        "Resource warnings",
+                        "notifications.resources",
+                        &options,
+                        n.resources.key(),
+                    ),
+                    pick_s(
+                        "Meeting reminders",
+                        "notifications.meetings",
+                        &options,
+                        n.meetings.key(),
+                    ),
+                    pick_s(
+                        "To-do reminders",
+                        "notifications.reminders",
+                        &options,
+                        n.reminders.key(),
+                    ),
+                ]
+            },
         },
         Raw {
             name: "Alerts",

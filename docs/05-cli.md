@@ -132,6 +132,10 @@ Text or rows for a custom pane (`pane_set`). With no `--text`, the text is piped
 
 Like `hytte note` and `hytte todo`, it drops a leading byte-order mark from piped input (since 1.9.3; see section 17 for Windows PowerShell 5.1).
 
+### `hytte backup export FILE [--shelf]` and `hytte backup restore FILE --yes`
+
+Export writes a new local backup of settings, notes, to-dos, and projects. `--shelf` includes Shelf files within the 32 MB total limit. Restore takes the same instance lock as the desktop application. Quit Hytte first and restore only a trusted backup. Existing Shelf items are kept, and restore writes a dated copy of the previous settings and lists before replacing them.
+
 ### `hytte doctor` (`cli/doctor.rs`)
 
 One line per check: `ok`, `warn` or `FAIL`, with a `fix:` line under the last two; exits 1 if anything failed.

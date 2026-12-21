@@ -1,5 +1,5 @@
-//! The welcome tour: three cards on the pill, shown once, to a fresh install only. Updating
-//! users get nothing. `%APPDATA%\Hytte\welcome` remembers that the tour was finished or skipped.
+//! Three cards shown automatically on a fresh install and replayable from Settings.
+//! `%APPDATA%\Hytte\welcome` remembers that the tour was finished or skipped.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -90,6 +90,9 @@ pub fn chip(
     )];
     if !last {
         c.extra.push(("Skip".into(), ChipAction::WelcomeSkip));
+    } else if hotkey.trim().is_empty() {
+        c.extra
+            .insert(0, ("Set shortcut".into(), ChipAction::WelcomeHotkeys));
     }
     c
 }
@@ -146,7 +149,10 @@ mod tests {
             ]
         );
         let last = chip(Tour::Intro, STEPS - 1, "", now);
-        assert_eq!(last.extra.len(), 1);
-        assert_eq!(last.extra[0], ("Done".into(), ChipAction::Welcome(STEPS)));
+        assert_eq!(
+            last.extra[0],
+            ("Set shortcut".into(), ChipAction::WelcomeHotkeys)
+        );
+        assert_eq!(last.extra[1], ("Done".into(), ChipAction::Welcome(STEPS)));
     }
 }

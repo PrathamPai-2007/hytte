@@ -43,13 +43,25 @@ function Invoke-Hytte([string[]]$ArgList) {
     finally { Remove-Item $o, $e -ErrorAction SilentlyContinue }
 }
 
+function Remove-SmokeDirectory([string]$path) {
+    if (Test-Path -LiteralPath $path) {
+        $resolved = (Resolve-Path -LiteralPath $path).ProviderPath
+        $root = [IO.Path]::GetFullPath($dir).TrimEnd([IO.Path]::DirectorySeparatorChar)
+        $expectedRoot = Join-Path $tempRoot ("hytte-smoke-" + $PID)
+        if ($root -eq $expectedRoot -and ($resolved -eq $root -or $resolved.StartsWith($root + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase))) {
+            Remove-Item -LiteralPath $resolved -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 function Test-Pipe([string]$suffix) {
     $names = [IO.Directory]::GetFiles("\\.\pipe\") | ForEach-Object { $_.Substring($_.LastIndexOf('\') + 1) }
     [bool]($names | Where-Object { $_ -like "hytte-*$suffix" })
 }
 
 $instance = "smoke" + $PID
-$dir = Join-Path ([IO.Path]::GetTempPath()) ("hytte-smoke-" + $PID)
+$tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+$dir = Join-Path $tempRoot ("hytte-smoke-" + $PID)
 $data = Join-Path $dir "Hytte"
 New-Item -ItemType Directory -Force $data | Out-Null
 # Everything that would touch the machine is off; a push-only pane gives `pane set` a target.
@@ -59,6 +71,9 @@ autostart = false
 add_to_path = false
 check_updates = false
 fullscreen = "off"
+
+[downloads]
+enabled = false
 
 [[script_pane]]
 name = "Smoke"
@@ -130,6 +145,17 @@ try {
         if ((Test-Path $jot) -and ((Get-Content $jot -Raw) -match $marker)) { $saw = $true } else { Start-Sleep -Milliseconds 100 }
     }
     Check "a note round-trips through the daemon to disk" $saw
+    $shelfInput = Join-Path $dir "for-shelf.txt"
+    Set-Content -LiteralPath $shelfInput -Value "shelf acknowledgement"
+    $added = Invoke-Hytte @("shelf", "add", $shelfInput)
+    Check "shelf add acknowledges a saved item" ($added.Code -eq 0 -and (Test-Path (Join-Path $data "shelf.json"))) $added.Text
+    $duplicate = Invoke-Hytte @("shelf", "add", $shelfInput)
+    Check "shelf add reports a duplicate as a failed write" ($duplicate.Code -ne 0 -and $duplicate.Text -match "Nothing added") $duplicate.Text
+    $backupPath = Join-Path $dir "portable.hytte.json"
+    $backupExport = Invoke-Hytte @("backup", "export", $backupPath, "--shelf")
+    Check "backup exports notes and a portable Shelf file" ($backupExport.Code -eq 0 -and (Test-Path -LiteralPath $backupPath) -and ((Get-Content -LiteralPath $backupPath -Raw) -match $marker)) $backupExport.Text
+    $busyRestore = Invoke-Hytte @("backup", "restore", $backupPath, "--yes")
+    Check "backup restore waits for the desktop app to exit" ($busyRestore.Code -ne 0 -and $busyRestore.Text -match "Quit Hytte") $busyRestore.Text
 
     # `hytte mcp` end to end: the tool list, a read, and a pane made and removed as a pack.
     $rpc = @(
@@ -162,7 +188,7 @@ try {
 
     # The agent's pane waits for a Run card on the pill; take it away so the idle measurement
     # below sees an idle pill, not a card being shown.
-    Remove-Item (Join-Path $data "panes\smokeagent") -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-SmokeDirectory (Join-Path $data "panes\smokeagent")
 
     # `hytte pack` against the repository's own registry folder: verify, install, list, remove.
     $reg = Join-Path $root "examples\panes"
@@ -173,6 +199,10 @@ try {
     Check "pack remove takes it away" ((Invoke-Hytte @("pack", "remove", "disk-space")).Code -eq 0 -and -not (Test-Path (Join-Path $data "panes\disk-space")))
 
     Check "still running after all of it" (-not $proc.HasExited)
+    Stop-Process -Id $proc.Id -Force
+    $proc.WaitForExit()
+    $restored = Invoke-Hytte @("backup", "restore", $backupPath, "--yes")
+    Check "backup restores offline and keeps a safety copy" ($restored.Code -eq 0 -and $restored.Text -match "before-restore" -and ((Get-Content -LiteralPath $jot -Raw) -match $marker)) $restored.Text
 }
 catch { if ($_.Exception.Message -ne "no daemon") { Check "unexpected error" $false $_.Exception.Message } }
 finally {
@@ -182,7 +212,7 @@ finally {
     Check "no panic in the log" ($text -notmatch 'panic in thread') $text
     $env:APPDATA = $saved.APPDATA
     $env:HYTTE_INSTANCE = $saved.HYTTE_INSTANCE
-    Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-SmokeDirectory $dir
 }
 $result.failures = $failures.Count
 if ($Out) { $result | ConvertTo-Json | Set-Content -Encoding UTF8 $Out }

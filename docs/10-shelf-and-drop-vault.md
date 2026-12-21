@@ -47,14 +47,14 @@ OLE Drop ──► UiEvent::ShelfAdd(DropJob) ──► UI thread: snapshot cfg,
 
 ### Persistence
 
-With `[shelf] persist = true` the list is saved as JSON to `%APPDATA%\Hytte\shelf.json` after every change and loaded at startup (missing files dropped). After a drag-out the shelf also prunes items whose path vanished (a "move" drop moves the real file). Startup also deletes shelf-folder files no item points to (left by a crash between copying and saving), only when `shelf.json` was read and parsed cleanly. `shelf.json` and `timer.json` are written via temp file and rename (`setup::write_file`). `shelf::remove` deletes the file or folder only when `owned`; `shelf::remove_keep_file` removes just the entry (after a successful drag-out with `remove_after_drag`).
+With `[shelf] persist = true` the list is saved as JSON to `%APPDATA%\Hytte\shelf.json` after every change and loaded at startup (missing files dropped). After a drag-out the shelf also prunes items whose path vanished (a "move" drop moves the real file). Startup also deletes shelf-folder files no item points to (left by a crash between copying and saving), only when `shelf.json` was read and parsed cleanly. `shelf.json` and `timer.json` are written via temp file and rename (`setup::write_file`). The UI moves an owned file or folder into `shelf-recovery` and offers Undo; `shelf::remove_keep_file` removes just the entry (after a successful drag-out with `remove_after_drag`).
 
 ### Screenshots
 
 With `[shelf] screenshots` on, a Snipping Tool screenshot (Win+Shift+S) goes on the shelf as a PNG in the shelf folder. `Ui::on_clipboard` (on `WM_CLIPBOARDUPDATE`) acts only when the clipboard owner is `SnippingTool.exe` or `ScreenClippingHost.exe` and a bitmap (`CF_DIB`) is there, skips an already-shelved image (hash of the bytes) and does nothing in game mode or paused. A worker converts it (`shelf::stage_dib`) and sends `UiEvent::Screenshot`, inserted like any staged item and tracked by `Ui::track_shot`:
 
 - **Short stay.** After `screenshot_secs` (60; `0` keeps it) the tile is removed and the PNG deleted (`T_SHOT`, `Ui::tick_shots`). Only screenshots shelved while Hytte runs are tracked.
-- **Delete after paste.** With `delete_after_paste` (default on), the newest screenshot is watched for Ctrl+V (`GetAsyncKeyState` every 60 ms, ≤ 10 minutes). The watch is dropped when anything else is copied (clipboard sequence number changes; the Snipping Tool re-touching the clipboard with the same picture moves the number it compares with). A Ctrl+V already held when the screenshot arrived doesn't count until released and pressed again (`paste_step`, a plain function with tests). About two seconds after a paste the tile is removed and its PNG deleted. Only a tile still on the shelf is deleted, so one dragged out meanwhile is safe, and only Hytte's own copy, never the Snipping Tool's saved file.
+- **Recovery.** Expiration moves Hytte's copy into the Shelf recovery folder and offers Undo. A Ctrl+V press does not affect retention.
 
 ## The Drop Vault
 

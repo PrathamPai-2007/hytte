@@ -101,9 +101,8 @@ impl Ui {
             dib.hash(&mut h);
             h.finish()
         };
-        self.snip_seq = seq;
         // The same picture again (the Snipping Tool touches the clipboard more than once):
-        // not a new screenshot, but still the one on the clipboard, so a paste still counts.
+        // not a new screenshot.
         if std::mem::replace(&mut self.last_snip, hash) == hash {
             return;
         }

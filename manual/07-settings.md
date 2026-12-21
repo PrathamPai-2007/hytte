@@ -2,7 +2,7 @@
 
 ## The settings window
 
-Click the **gear** on the Home pane (or, if you have hidden Home, the tray icon → **Settings…**). It opens the settings window, which has every switch and slider.
+Click the **gear** on the Home pane or choose **Settings…** from the tray. To see the introduction again, go to **General → Replay welcome tour**. If a settings write fails, the **Retry** button saves your pending changes after you fix the file or folder.
 
 - **Type** to search.
 - **Rest the pointer** on a setting for an explanation.
@@ -18,14 +18,14 @@ The window has five sections, listed on the left. Each shows its everyday switch
 | **Look and feel** | Color theme, Pill skin, Pill size, Glow around the pill. | Wait before opening on hover, How the pill opens, Wait before closing, Pill opacity when open, Opacity when idle, Animation speed, Glow strength, Tint glow from album art. |
 | **General** | Start Hytte with Windows, Panel shown on launch, When an app is fullscreen, Run hytte from any terminal (PATH), Check for updates automatically. | Remember last panel after restart, Show a pin button on the open pill, Mute sounds during quiet hours, Show the pill on screen, Open the pill when a task ends, Hide pill from screenshots and recordings. |
 | **Hotkeys** | Open the pill, Move to the next screen, Open Notes, Open Ask. | |
-| **Panes** | The list of panes with a switch and **▲ ▼** each (below), then each pane's own settings under a small heading: **Music** (Show lyrics), **Clipboard** (Keep a short clipboard history), **Ask (local AI)** (Ask a model on this PC, Model), **Timer** (Play a chime, Do Not Disturb during focus), **Coding agents** (Sound when an AI agent needs you), **Shelf** (Shelf stores files as, Keep the shelf after restart, Add new screenshots to the shelf, Put files I copy with Ctrl+C on the shelf), **Ports and terminal** (List every listening port). | Follow the song live, Forget a clip after, Forget them when the clipboard is emptied, Keep the model in memory, Short and Long break length, Focus rounds before a long break, Task rows shown before scrolling, Say a working agent is quiet after, Most items on the shelf, Remove screenshots after, Delete a screenshot after pasting it, Remove an item after dragging it out, Refresh the ports list every, Show terminal commands slower than. |
+| **Panes** | The list of panes with a switch and **▲ ▼** each (below), then each pane's own settings under a small heading: **Music** (Show lyrics), **Clipboard** (Keep a short clipboard history), **Ask (local AI)** (Ask a model on this PC, Model), **Timer** (Play a chime, Do Not Disturb during focus), **Coding agents** (Sound when an AI agent needs you), **Shelf** (Shelf stores files as, Keep the shelf after restart, Add new screenshots to the shelf, Put files I copy with Ctrl+C on the shelf), **Ports and terminal** (List every listening port). | Follow the song live, Forget a clip after, Forget them when the clipboard is emptied, Keep the model in memory, Short and Long break length, Focus rounds before a long break, Task rows shown before scrolling, Say a working agent is quiet after, Most items on the shelf, Remove screenshots after, Remove an item after dragging it out, Refresh the ports list every, Show terminal commands slower than. |
 | **Alerts and reminders** | **Alerts** (Notify when a download finishes, Warn before calendar events, Alert on CPU or memory hogs), **Devices** (Bluetooth device connects, Camera or microphone starts), **Reminders** (Eye break, Stretch reminder, Water reminder). | Warn this long before an event, CPU level that counts as heavy, Memory level that counts as heavy, Only if it lasts at least. |
 
 At the bottom of the left list are two buttons. **Manual** opens this manual on GitHub in your browser. **Open config.toml** opens the settings file, for everything the window doesn't have. In a narrow window they sit side by side at the top.
 
 ### Choosing and ordering panes
 
-The top of the **Panes** section lists every pane: Quick controls, Music, Shelf, Terminal tasks, Coding agents, Timer, Battery, Notes, To-do, Weather and Ask (local AI), then your own [custom panes](10-custom-panes.md) under their own names. Each has a switch (Quick controls are the home pane and always show), and the **▲ ▼** buttons move it along the tab strip. Notes, To-do and Ask (local AI) start switched off. The other panes start on.
+The top of the **Panes** section lists every pane: Quick controls, Music, Shelf, Terminal tasks, Coding agents, Timer, Battery, Notes, To-do, Weather and Ask (local AI), then your own [custom panes](10-custom-panes.md) under their own names. Each has a switch (Quick controls are the home pane and always show), and the **▲ ▼** buttons set its position in pane navigation. Notes, To-do and Ask (local AI) start switched off. The other panes start on. The selected pane expands into a named tab; other available panes appear as icons, with a hover label. The **Inbox history** controls in this section turn on local history and optionally retain masked command errors.
 
 - Panes that only appear when they have something to show (Music, Shelf, Timer, Battery, Terminal tasks, Coding agents) keep their place in the order for when they do.
 - **Coding agents** lists your agent sessions in their own pane, apart from **Terminal tasks**. See [AI agents](04-ai-agents.md#day-to-day) for how the two switches work together.
@@ -45,6 +45,16 @@ The glow around the pill is off at first. Switch on **Glow around the pill** to 
 The **Hotkeys** section sets four key combinations that work from any app: **Open the pill** (to use it with the keyboard), **Move to the next screen**, **Open Notes** and **Open Ask** (those two need their pane switched on). Click a row's field, then press the keys, for example **Win + Alt + J**. A hotkey needs Ctrl, Alt, Shift or Win plus a letter, a digit or F1 to F24. **Esc** cancels, **Backspace** turns the hotkey off. If another app already uses the combination, it shows in amber with **Taken by another app**: pick a different one.
 
 <img src="../docs/img/settings-window.png" alt="The settings window" width="560">
+
+## Notification rules
+
+Under **Alerts and reminders → Notification rules**, choose **Interrupt**, **Inbox**, or **Mute** for task results, downloads, resource warnings, meetings, and to-do reminders. **Presentation mode** routes ordinary interruptions to Inbox. Coding-agent approvals and running timer alarms still appear.
+
+## Backup and restore
+
+Under **General → Backup and restore**, choose **Export backup** or **Export with Shelf files**. The second option includes up to 32 MB of Shelf files and keeps folders as links. The backup is a local JSON file that can contain private notes and command definitions.
+
+Choose **Restore backup** and select a trusted file. Hytte restarts after restoring the saved settings, notes, and project lists and merging any included Shelf items. It keeps the previous settings and lists in a dated backup and reports unavailable links. From a terminal, use `hytte backup export FILE [--shelf]` or quit the pill and run `hytte backup restore FILE --yes`.
 
 ## Editing config.toml
 

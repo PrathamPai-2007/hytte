@@ -37,9 +37,66 @@ impl Ui {
         self.model.project_problem.is_none()
     }
 
+    pub(super) fn backup_dialog(&mut self, hwnd: HWND, export: Option<bool>) {
+        let title = if export.is_some() {
+            windows::core::w!("Choose a folder for the Hytte backup")
+        } else {
+            windows::core::w!("Choose a trusted Hytte backup")
+        };
+        let path = match super::project_picker::pick_path(hwnd, title, export.is_some()) {
+            Ok(Some(path)) => path,
+            Ok(None) => return,
+            Err(error) => {
+                push_event(
+                    &self.shared,
+                    UiEvent::BackupResult(error.to_string(), false),
+                );
+                return;
+            }
+        };
+        if let Some(include_shelf) = export {
+            let destination = crate::backup::dated_path(&path, "Hytte-backup");
+            let shared = self.shared.clone();
+            let shelf = include_shelf.then(|| self.model.shelf.clone());
+            std::thread::spawn(move || {
+                let (result, success) = match crate::backup::export_shelf(&destination, shelf) {
+                    Ok(()) => (format!("Saved to {}", destination.display()), true),
+                    Err(error) => (error.to_string(), false),
+                };
+                push_event(&shared, UiEvent::BackupResult(result, success));
+            });
+        } else {
+            let accepted = unsafe {
+                MessageBoxW(Some(hwnd), windows::core::w!("Restore this trusted backup and restart Hytte? Saved settings, notes and projects may be replaced, including any custom command definitions."), windows::core::w!("Restore Hytte backup"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES
+            };
+            if accepted {
+                use std::os::windows::process::CommandExt;
+                let started = std::env::current_exe().and_then(|exe| {
+                    std::process::Command::new(exe)
+                        .arg("--restore-and-restart")
+                        .arg(path)
+                        .creation_flags(0x0000_0208)
+                        .spawn()
+                });
+                match started {
+                    Ok(_) => crate::window::quit(),
+                    Err(error) => push_event(
+                        &self.shared,
+                        UiEvent::BackupResult(error.to_string(), false),
+                    ),
+                }
+            }
+        }
+    }
+
     pub(super) fn run_action(&mut self, hwnd: HWND, a: Action) {
         match a {
-            Action::BrowsePacks | Action::PackInfo(_) | Action::InstallPack(_) => {}
+            Action::BackupChoose(_)
+            | Action::ReplayWelcome
+            | Action::RetrySettings
+            | Action::BrowsePacks
+            | Action::PackInfo(_)
+            | Action::InstallPack(_) => {}
             Action::DismissTask(id) => self.model.dismiss_task(&id),
             Action::DismissChip => {
                 let was_ask = self.model.chip.as_ref().is_some_and(|c| {
@@ -107,7 +164,6 @@ impl Ui {
                     let _ = self.tabs.send(crate::tabs::Cmd::Select(id));
                 }
             }
-            Action::SelectPanel(p) => self.select_panel(p),
             Action::Back => {
                 self.model.end_typing();
                 let target = back_panel(self.model.panel(), &mut self.search_return);
@@ -121,7 +177,25 @@ impl Ui {
                 self.model.timer_done = None;
                 self.select_panel(Panel::Inbox);
                 self.model.inbox.focus_only = focus_only;
+                self.model.inbox.filter = crate::ui_state::InboxFilter::All;
+                self.model.inbox.first = 0;
                 self.hover = true;
+            }
+            Action::InboxFilter(filter) => {
+                self.model.inbox.filter = filter;
+                self.model.inbox.first = 0;
+            }
+            Action::ClearInbox(key) => self.model.inbox.clear(key.as_ref(), Instant::now()),
+            Action::UndoInbox => self.model.inbox.undo(Instant::now()),
+            Action::CopyInboxError(key) => {
+                if let Some(error) = self
+                    .model
+                    .inbox
+                    .outcome(&key)
+                    .and_then(|row| row.error.as_deref())
+                {
+                    set_clipboard(hwnd, error);
+                }
             }
             Action::InboxPage(by) => {
                 let (first, _, _) = self.model.inbox_page();
@@ -174,6 +248,47 @@ impl Ui {
                     self.model.inbox.file_missing(&path);
                 }
             }
+            Action::BrowsePane(pane) => {
+                if self.model.available_panes().any(|p| p == pane) {
+                    self.model.browsed_pane = Some(pane);
+                    self.select_panel(pane);
+                    if pane == Panel::Timer && self.model.timer.is_none() {
+                        self.model.timer_panel = true;
+                    }
+                    if pane == Panel::Inbox {
+                        self.model.inbox.focus_only = false;
+                        self.model.inbox.filter = crate::ui_state::InboxFilter::All;
+                    }
+                    self.hover = true;
+                }
+            }
+            Action::SelectPanel(pane) => self.select_panel(pane),
+            Action::SearchPage(by) => {
+                let count = crate::render::search::results(&self.model).len();
+                let page = crate::render::search::PAGE;
+                self.model.search_selected = (self.model.search_selected / page * page)
+                    .saturating_add_signed(by as isize * page as isize)
+                    .min(count.saturating_sub(1));
+            }
+            Action::SearchShelf(id) => {
+                self.model.browsed_pane = Some(Panel::Shelf);
+                self.select_panel(Panel::Shelf);
+                self.model.shelf_sel = Some(id);
+                if let Some(index) = self.model.shelf.iter().position(|item| item.id == id) {
+                    self.model.shelf_off = index;
+                }
+                self.hover = true;
+            }
+            Action::SearchInbox(key) => {
+                self.run_action(hwnd, Action::OpenInbox(false));
+                let index = self.model.inbox.outcomes().position(|row| row.key == key);
+                if let Some(index) = index {
+                    let page = crate::ui_state::INBOX_PAGE;
+                    self.model.inbox.first =
+                        (index + self.model.waiting_agents().count()) / page * page;
+                }
+            }
+            Action::SearchSettings(query) => crate::settings_win::open_filtered(&self.cfg, &query),
             Action::OpenSearch => {
                 self.toggle_search(hwnd);
                 return;
@@ -183,7 +298,38 @@ impl Ui {
                 return;
             }
             Action::SearchFocus(minutes) => {
-                self.start_timer(crate::timer::TimerKind::Focus, minutes)
+                if self.model.timer.is_none() {
+                    self.start_timer(crate::timer::TimerKind::Focus, minutes);
+                }
+            }
+            Action::EditFocusPreset(name, minutes) => {
+                let mut presets = self.cfg.timer.presets.clone();
+                let previous = presets
+                    .keys()
+                    .find(|existing| existing.eq_ignore_ascii_case(&name))
+                    .cloned();
+                if let Some(key) = previous {
+                    presets.remove(&key);
+                }
+                if let Some(minutes) = minutes {
+                    if presets.len() >= 12 {
+                        return;
+                    }
+                    presets.insert(name, minutes);
+                }
+                let now = Instant::now();
+                let message = match crate::config::set_focus_presets(&presets) {
+                    Ok(Some(cfg)) => {
+                        self.apply_config(cfg);
+                        if minutes.is_some() {
+                            "Focus preset saved"
+                        } else {
+                            "Focus preset removed"
+                        }
+                    }
+                    _ => "Could not save focus presets",
+                };
+                self.model.interrupt(Chip::new(message, now), now);
             }
             Action::SearchMic(muted) => {
                 if muted != self.model.mic_muted {
@@ -234,6 +380,20 @@ impl Ui {
             Action::ProjectPick(picking) => {
                 self.model.project_picking = picking;
                 self.model.project_first = 0;
+            }
+            Action::ProjectRemove(key) => {
+                let confirmed = unsafe {
+                    MessageBoxW(
+                        Some(hwnd),
+                        windows::core::w!("Remove this saved project and its attachment links?"),
+                        windows::core::w!("Hytte"),
+                        MB_YESNO | MB_ICONQUESTION,
+                    ) == IDYES
+                };
+                if confirmed && self.update_project_store(|store| store.remove_project(&key)) {
+                    self.model.project_selected = None;
+                    self.model.project_first = 0;
+                }
             }
             Action::ProjectPin(key) => {
                 if self.model.projects().contains_key(key.as_str()) {
@@ -306,6 +466,29 @@ impl Ui {
             Action::ToggleJot(id) => {
                 self.model.jot.toggle(id, crate::timer::now_ms());
                 self.model.jot_dirty = true;
+            }
+            Action::RemindJot(id) => {
+                if let Some(item) =
+                    self.model.jot.get(id).filter(|item| {
+                        item.kind == crate::jot::Kind::Todo && item.done_ms.is_none()
+                    })
+                {
+                    let now = Instant::now();
+                    let mut chip = Chip::new("Remind me in…", now);
+                    chip.note = item
+                        .remind_ms
+                        .map(|when| format!("Scheduled for {}", crate::timer::clock(when)));
+                    chip.extra = vec![
+                        ("15 min".into(), ChipAction::SetReminder(id, Some(15))),
+                        ("1 hour".into(), ChipAction::SetReminder(id, Some(60))),
+                        ("1 day".into(), ChipAction::SetReminder(id, Some(1440))),
+                    ];
+                    if item.remind_ms.is_some() {
+                        chip.extra
+                            .push(("Off".into(), ChipAction::SetReminder(id, None)));
+                    }
+                    self.model.interrupt(chip, now);
+                }
             }
             Action::EditJot(id) => {
                 self.model.begin_edit(id);
@@ -541,6 +724,76 @@ impl Ui {
                         Some((port, Instant::now() + crate::ui_state::KILL_CONFIRM));
                 }
             }
+            Action::ShelfBatch => {
+                if self.model.shelf_batch.take().is_none() {
+                    self.model.shelf_batch = Some(
+                        self.model
+                            .shelf_sel
+                            .into_iter()
+                            .filter(|id| {
+                                self.model.shelf.iter().any(|item| {
+                                    item.id == *id
+                                        && !item.is_dir
+                                        && crate::convert::batch_image(&item.path)
+                                })
+                            })
+                            .collect(),
+                    );
+                    self.model.shelf_sel = None;
+                }
+            }
+            Action::BatchSelect(id) => {
+                if let Some(ids) = self.model.shelf_batch.as_mut() {
+                    if let Some(index) = ids.iter().position(|value| *value == id) {
+                        ids.remove(index);
+                    } else {
+                        ids.push(id);
+                    }
+                }
+            }
+            Action::BatchRun(op) => {
+                if self.model.shelf_batch_running {
+                    return;
+                }
+                let Some(ids) = &self.model.shelf_batch else {
+                    return;
+                };
+                let paths: Vec<_> = self
+                    .model
+                    .shelf
+                    .iter()
+                    .filter(|item| {
+                        ids.contains(&item.id)
+                            && !item.is_dir
+                            && crate::convert::batch_image(&item.path)
+                    })
+                    .map(|item| item.path.clone())
+                    .collect();
+                if paths.is_empty() {
+                    return;
+                }
+                match super::project_picker::pick_folder_with_title(
+                    hwnd,
+                    windows::core::w!("Choose where to export images"),
+                ) {
+                    Ok(Some(dir)) => {
+                        self.model.shelf_batch_running = true;
+                        let shared = self.shared.clone();
+                        std::thread::spawn(move || {
+                            crate::proc::eco_thread();
+                            let result = crate::convert::batch(op, &paths, &dir);
+                            push_event(&shared, UiEvent::BatchDone(result));
+                        });
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        crate::logging::line(&format!("batch destination: {err}"));
+                        let now = Instant::now();
+                        self.model
+                            .interrupt(Chip::new("Could not choose an export folder", now), now);
+                    }
+                }
+            }
             Action::ShelfTile(id) => {
                 self.model.shelf_sel = if self.model.shelf_sel == Some(id) {
                     None
@@ -548,13 +801,7 @@ impl Ui {
                     Some(id)
                 };
             }
-            Action::RemoveShelf(id) => {
-                crate::shelf::remove(&mut self.model.shelf, id);
-                if self.model.shelf_sel == Some(id) {
-                    self.model.shelf_sel = None;
-                }
-                self.save_shelf();
-            }
+            Action::RemoveShelf(id) => self.remove_shelf(id, false),
             Action::ShelfOp(id, crate::transforms::Conv::Ai(kind)) => {
                 self.ai_action(kind, crate::ui_state::AiSource::File(id));
             }
@@ -630,6 +877,44 @@ impl Ui {
                 }
                 self.model.dismiss_chip();
                 self.show_ask(Instant::now());
+            }
+            ChipAction::RetryNotes => {
+                self.save_notes();
+            }
+            ChipAction::BatchDetails => {
+                if let Some(report) = self
+                    .model
+                    .chip
+                    .as_ref()
+                    .and_then(|chip| chip.copy.as_deref())
+                {
+                    let report: Vec<u16> = report.encode_utf16().chain([0]).collect();
+                    let hwnd = HWND(HWND_ADDR.load(Ordering::Relaxed) as *mut _);
+                    unsafe {
+                        MessageBoxW(
+                            Some(hwnd),
+                            windows::core::PCWSTR(report.as_ptr()),
+                            windows::core::w!("Shelf export results"),
+                            MB_OK,
+                        );
+                    }
+                }
+            }
+            ChipAction::SetReminder(id, minutes) => {
+                let deadline = minutes.map(|minutes| {
+                    crate::timer::now_ms().saturating_add(u64::from(minutes) * 60_000)
+                });
+                self.model.jot_dirty |= self.model.jot.set_reminder(id, deadline);
+                self.model.dismiss_chip();
+            }
+            ChipAction::RetryShelf => self.save_shelf(),
+            ChipAction::RetryInbox => self.model.inbox.dirty = true,
+            ChipAction::UndoShelf(id) => self.undo_shelf_remove(id),
+            ChipAction::WelcomeHotkeys => {
+                self.model.dismiss_chip();
+                self.welcome = None;
+                crate::welcome::finish();
+                crate::settings_win::open_filtered(&self.cfg, "Open the pill");
             }
             ChipAction::Welcome(step) => {
                 self.model.dismiss_chip();
@@ -716,6 +1001,10 @@ impl Ui {
             }
             if order != p.order {
                 let _ = set_text("panes.order", &order);
+            }
+            let (_, pinned) = crate::packs::remap_slots(&old, &names, on, &p.pinned);
+            if pinned != p.pinned {
+                let _ = set_text("panes.pinned", &pinned);
             }
         }
         crate::packs::save_slot_names(&names);
@@ -844,6 +1133,11 @@ impl Ui {
         now: Instant,
     ) {
         if self.paused || self.gaming {
+            if c.ack {
+                if let Some(reply) = reply {
+                    let _ = reply.send("The pill is paused or in game mode".into());
+                }
+            }
             return;
         }
         // Never run from here: the pipe asks the human first and sends `ActionApproved`.
@@ -865,12 +1159,23 @@ impl Ui {
                 crate::jot::Kind::Todo
             };
             let text = c.text.unwrap_or_default();
-            if self
+            let id = self
                 .model
                 .jot
-                .add(kind, &text, c.keep, crate::timer::now_ms())
-                .is_some()
-            {
+                .add(kind, &text, c.keep, crate::timer::now_ms());
+            if let Some(reply) = reply {
+                let result = if let Some(id) = id {
+                    if self.save_notes() {
+                        "ok"
+                    } else {
+                        self.model.jot.remove(id);
+                        "Could not save notes and to-dos"
+                    }
+                } else {
+                    "The notes and to-do list is full"
+                };
+                let _ = reply.send(result.into());
+            } else if id.is_some() {
                 self.model.jot_dirty = true;
             }
             return;
@@ -897,7 +1202,11 @@ impl Ui {
             text: c.text,
             op: None,
         };
-        push_event(&self.shared, UiEvent::ShelfAdd(job));
+        let event = match reply {
+            Some(reply) => UiEvent::ShelfWrite(job, reply),
+            None => UiEvent::ShelfAdd(job),
+        };
+        push_event(&self.shared, event);
     }
 
     /// Put the welcome tour's current card on the chip. Unanswered, it folds away after a
@@ -950,9 +1259,11 @@ impl Ui {
             self.model.inbox.record(crate::ui_state::Outcome {
                 key: crate::ui_state::OutcomeKey::Approval(a.id),
                 text: "Agent approval".into(),
-                status: "Expired · check terminal",
+                status: "Expired · check terminal".into(),
                 tone: crate::ui_state::Tone::Warn,
                 at: now,
+                wall_ms: crate::timer::now_ms(),
+                error: None,
                 terminal: a.terminal.clone(),
             });
             false

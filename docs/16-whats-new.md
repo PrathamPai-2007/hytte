@@ -2,6 +2,16 @@
 
 What changed in each version, newest first. Each version ends with a short note for people who change Hytte.
 
+## 1.12.1
+
+- **Notification rules.** Choose **Interrupt**, **Inbox**, or **Mute** by event. Presentation mode sends ordinary interruptions to Inbox. Approvals and timer alarms stay available.
+- **Batch Shelf exports.** Pick images, choose a combined PDF, resize preset, or compression limit, then pick a destination. Review or copy the per-file report from the result card.
+- **To-do reminders and named focus presets.** Schedule reminders from a to-do's bell. Type `save focus 25 Writing` in Search to save a 25-minute preset, then search for its name.
+- **Backup and restore.** Export settings, notes, to-dos, and projects from Settings or the CLI. Include Shelf files when you want a portable copy. Restore keeps a local copy of the previous settings and lists.
+- **Inbox and navigation.** Clear one item or the entire Inbox, undo a clear, filter outcomes, and opt into local history. The selected pane expands into a named tab; other panes with content stay as icons, while empty panes stay hidden. Search finds enabled panes, projects, kept notes, Shelf items, Inbox activity, and settings.
+- **Quick controls and first run.** Volume and brightness now share aligned tracks and icons. The volume dropdown sits beside the percentage. Replay the welcome tour from Settings.
+- **Reliability.** Note and Shelf CLI writes receive acknowledgements. Save failures offer Retry, Shelf copies are recoverable, screenshot retention follows its timer, unpinning preserves project attachments, and download watcher settings apply live. The updater verifies a release digest and Windows signature before launch and can restore the previous executable.
+
 ## 1.12.0
 
 - **Home is a quick-control hub.** Adjust volume, mute speakers, manage per-app audio, change the current monitor's brightness, and open Search, Inbox or Projects from one place.
@@ -54,7 +64,7 @@ For people who change Hytte: `Cmd` gains `action_run` (name in `id`, argument in
 - **Panes keep their switch and place.** The four script-pane slots used to own the switch and the place in the tab order, so deleting one pane (or approving a pack ahead of another) handed its switch to the next pane. Hytte now remembers which name sat in which slot (`pane-slots.json`) and moves each pane's switch and place with it.
 - **Both switches off now means off.** With Terminal tasks and Coding agents both switched off, a running Claude Code session still showed in the compact pill and its count. Rows now show only where their pane is on: an agent in Coding agents (or Terminal tasks when that is off), a command in Terminal tasks. Downloads keep their own switch.
 - **A script pane can't get stuck.** If the thread running a pane's command crashed, the pane never ran again until restart; it now shows an error and keeps going.
-- **Up to 12 custom panes** (was 4). `[[script_pane]]`s come first, then approved packs, while there is room; the switches are `[panes] script1` to `script12` and the same names in `[panes] order`. The tab strip squeezes the icons together when many panes are open.
+- **Up to 12 custom panes** (was 4). `[[script_pane]]`s come first, then approved packs, while there is room; the switches are `[panes] script1` to `script12` and the same names in `[panes] order`. The selected custom pane shows its name on the tab; hovering its icon reveals the name.
 - **A general icon for custom panes.** Every custom pane's tab uses an apps-grid glyph, not the code glyph it had.
 - **Rows and buttons can pass an `arg`.** A row's (or button's) `"arg": "web-1"` reaches the action it names as the environment variable `HYTTE_ARG`, so one action serves many rows ("restart this container"). Hytte strips `&`, `|`, `<`, `>`, `^`, `"`, `%`, the backtick and control characters and cuts it at 200 characters; an action should still read it as `$env:HYTTE_ARG` and validate it, never paste it into a command line. Two rows of one action with different args arm ("Sure?") and run separately.
 - **Buttons under the rows.** `{"rows": [...], "buttons": [{"label": "Restart all", "action": "restart-all", "arg": "..."}]}`: up to three, 16-character labels, shown only with rows. A button with `confirm` asks "Sure?" like a row.

@@ -63,6 +63,8 @@ hytte ports                                                   # list dev servers
 hytte kill :3000                                              # stop what's on port 3000 (asks first)
 ```
 
+Notes, to-dos, and Shelf writes wait for the pill to acknowledge the change. If the request is refused, the command exits with an error. A missing acknowledgement leaves the result unknown.
+
 ### Live cards
 
 A card that keeps up with your script: a progress bar, an icon and buttons.

@@ -94,9 +94,13 @@ impl Renderer {
         self.home_shortcuts(m, w, 136.0 + m.apps_h() as f32);
     }
 
+    const CONTROL_X: f32 = 119.0;
+    const CONTROL_RIGHT: f32 = 83.0;
+    const ICON_X: f32 = 33.0;
+
     fn home_audio(&self, m: &Model, w: f32) {
         let (y, cy) = (74.0, 89.0);
-        let (track_x, track_w) = (118.0, w - 219.0);
+        let (track_x, track_w) = (Self::CONTROL_X, w - Self::CONTROL_X - Self::CONTROL_RIGHT);
         if let Some((volume, muted)) = m.speaker {
             let icon = if muted {
                 '\u{E74F}'
@@ -106,10 +110,11 @@ impl Renderer {
             // Keep the same quiet icon treatment as Brightness while retaining a generous hit
             // target. The amber mute glyph and dimmed track make the muted state explicit.
             let (_, hover, _, saved) = self.press(16.0, y, 34.0, 30.0, Action::ToggleSpeaker);
-            self.glyph_s(
+            self.glyph(
                 icon,
-                33.0,
+                Self::ICON_X,
                 cy,
+                17.0,
                 if muted {
                     self.cc(AMBER, 1.0)
                 } else {
@@ -146,14 +151,14 @@ impl Renderer {
             self.text(
                 &percent,
                 &self.f.small_r,
-                w - 63.0,
+                w - 80.0,
                 y,
-                47.0,
+                38.0,
                 30.0,
                 self.cc(self.fg(), 0.78),
             );
         } else {
-            self.glyph('\u{E74F}', 33.0, cy, 15.0, self.cc(self.fg(), 0.45));
+            self.glyph('\u{E74F}', Self::ICON_X, cy, 17.0, self.cc(self.fg(), 0.45));
             self.text(
                 "Volume",
                 &self.f.small_l,
@@ -176,20 +181,25 @@ impl Renderer {
 
         let chevron = if m.apps_open { '\u{E70E}' } else { '\u{E70D}' };
         self.round_btn(
-            w - 80.0,
+            w - 23.0,
             cy,
-            13.0,
+            11.0,
             if m.apps_open { BLUE } else { self.fg() },
             Action::ToggleApps,
-            |x, y, c| self.glyph(chevron, x, y, 13.0, c),
+            |x, y, c| self.glyph(chevron, x, y, 10.0, c),
         );
     }
 
     fn home_brightness(&self, m: &Model, w: f32) {
-        let (y, cy, x, width) = (106.0, 118.0, 119.0, w - 191.0);
-        // The sun glyph has a wider right-heavy silhouette than the speaker; offset it one
-        // logical pixel left so the two icons look aligned in the rendered rows.
-        self.glyph_s('\u{E706}', 32.0, cy, self.cc(self.fg(), 0.8));
+        let (y, cy, x) = (106.0, 118.0, Self::CONTROL_X);
+        let width = w - x - Self::CONTROL_RIGHT;
+        self.glyph(
+            '\u{E706}',
+            Self::ICON_X - 0.75,
+            cy,
+            13.5,
+            self.cc(self.fg(), 0.8),
+        );
         self.text(
             "Brightness",
             &self.f.small_l,
@@ -200,7 +210,7 @@ impl Renderer {
             self.cc(self.fg(), 0.9),
         );
         if let Some(level) = m.brightness {
-            let hover = self.hit(x - 5.0, y, width + 10.0, 24.0, Action::Brightness);
+            let hover = self.hit(x, y, width, 24.0, Action::Brightness);
             self.track(
                 x,
                 cy,
@@ -213,9 +223,9 @@ impl Renderer {
             self.text(
                 &format!("{level}%"),
                 &self.f.small_r,
-                w - 63.0,
+                w - 80.0,
                 y,
-                47.0,
+                38.0,
                 24.0,
                 self.cc(self.fg(), 0.78),
             );

@@ -3,6 +3,49 @@
 use super::*;
 
 impl Ui {
+    pub(super) fn stage_shelf(&self, job: crate::drop::DropJob, reply: Option<Sender<String>>) {
+        let cfg = self.cfg.shelf.clone();
+        let existing = crate::shelf::paths(&self.model.shelf);
+        let room = crate::shelf::room(&cfg, &self.model.shelf);
+        let shared = self.shared.clone();
+        std::thread::spawn(move || {
+            let staged =
+                crate::shelf::stage(&cfg, &job.paths, job.text.as_deref(), &existing, room);
+            let event = match reply {
+                Some(reply) => UiEvent::ShelfWriteStaged(staged, reply),
+                None => UiEvent::ShelfStaged(staged),
+            };
+            push_event(&shared, event);
+        });
+    }
+
+    pub(super) fn save_notes(&mut self) -> bool {
+        self.model.jot_dirty = false;
+        self.notes_save_failed = self
+            .model
+            .jot
+            .save(&crate::jot::path())
+            .map_err(|err| {
+                crate::logging::line(&format!("could not save notes: {err}"));
+            })
+            .is_err();
+        if self.notes_save_failed {
+            self.save_warning(
+                "Notes and to-dos could not be saved",
+                ChipAction::RetryNotes,
+            );
+        }
+        !self.notes_save_failed
+    }
+
+    pub(super) fn save_warning(&mut self, text: &str, retry: ChipAction) {
+        let now = Instant::now();
+        let mut chip = Chip::new(text, now);
+        chip.tone = crate::ui_state::Tone::Warn;
+        chip.extra = vec![("Retry".into(), retry)];
+        self.model.interrupt(chip, now);
+    }
+
     /// Put staged items on the shelf and open it to show them.
     pub(super) fn add_staged(
         &mut self,
@@ -19,83 +62,53 @@ impl Ui {
         n
     }
 
-    /// A screenshot went on the shelf: it leaves after `screenshot_secs`, and with
-    /// `delete_after_paste` it is deleted once pasted.
+    /// Screenshots expire on a timer that starts when they arrive.
     pub(super) fn track_shot(&mut self, hwnd: HWND, path: std::path::PathBuf, now: Instant) {
-        self.shots.push((path.clone(), now));
-        self.paste = self.cfg.shelf.delete_after_paste.then(|| Paste {
-            path,
-            until: now + PASTE_WINDOW,
-            key_down: ctrl_v_down(),
-            due: None,
-        });
+        self.shots.push((path, now));
         self.arm_shots(hwnd);
+        let secs = self.cfg.shelf.screenshot_secs;
+        if secs > 0 {
+            let mut chip = Chip::new(format!("Screenshot kept for {secs}s"), now);
+            chip.tone = crate::ui_state::Tone::Info;
+            self.model.push_chip(chip, now);
+        }
     }
 
     pub(super) fn arm_shots(&self, hwnd: HWND) {
-        let ms = if self.paste.is_some() && !self.gaming {
-            60
-        } else if !self.shots.is_empty() && self.cfg.shelf.screenshot_secs > 0 {
-            1000
-        } else {
-            0
-        };
-        if ms > 0 {
-            unsafe {
-                SetTimer(Some(hwnd), T_SHOT, ms, None);
+        unsafe {
+            if self.shots.is_empty() || self.cfg.shelf.screenshot_secs == 0 {
+                let _ = KillTimer(Some(hwnd), T_SHOT);
+            } else {
+                SetTimer(Some(hwnd), T_SHOT, 1000, None);
             }
         }
     }
 
-    /// Take screenshots off the shelf that outstayed `screenshot_secs` or were pasted.
     pub(super) fn tick_shots(&mut self, hwnd: HWND) {
         let now = Instant::now();
         let life = Duration::from_secs(self.cfg.shelf.screenshot_secs);
-        let mut gone: Vec<std::path::PathBuf> = Vec::new();
         if !life.is_zero() {
-            self.shots.retain(|(p, at)| {
-                let old = now.duration_since(*at) >= life;
-                if old {
-                    gone.push(p.clone());
-                }
-                !old
-            });
-        }
-        if !self.cfg.shelf.delete_after_paste {
-            self.paste = None;
-        }
-        if let Some(p) = &mut self.paste {
-            let clip_changed = unsafe { GetClipboardSequenceNumber() } != self.snip_seq;
-            let down = (!self.gaming).then(ctrl_v_down);
-            match paste_step(p, now, clip_changed, down) {
-                PasteStep::Wait => {}
-                PasteStep::Drop => self.paste = None,
-                PasteStep::Delete => {
-                    gone.push(p.path.clone());
-                    self.paste = None;
-                }
-            }
-        }
-        if !gone.is_empty() {
-            for p in gone {
-                // Only what is still on the shelf: a file the user dragged out is theirs.
+            let expired: Vec<_> = self
+                .shots
+                .iter()
+                .filter(|(_, at)| now.duration_since(*at) >= life)
+                .map(|(path, _)| path.clone())
+                .collect();
+            for path in &expired {
                 if let Some(id) = self
                     .model
                     .shelf
                     .iter()
-                    .find(|i| i.owned && i.path == p)
-                    .map(|i| i.id)
+                    .find(|item| item.owned && item.path == *path)
+                    .map(|item| item.id)
                 {
-                    crate::shelf::remove(&mut self.model.shelf, id);
-                    if self.model.shelf_sel == Some(id) {
-                        self.model.shelf_sel = None;
-                    }
+                    self.remove_shelf(id, true);
                 }
-                self.shots.retain(|(q, _)| *q != p);
+                self.shots.retain(|(candidate, _)| candidate != path);
             }
-            self.save_shelf();
-            self.layout();
-            self.after_model_change(hwnd);
+            if !expired.is_empty() {
+                self.after_model_change(hwnd);
+            }
         }
         self.arm_shots(hwnd);
     }
@@ -110,10 +123,101 @@ impl Ui {
         crate::config::in_quiet_hours(spec, t.wHour as u32 * 60 + t.wMinute as u32)
     }
 
-    pub(super) fn save_shelf(&self) {
-        if self.cfg.shelf.persist {
-            crate::shelf::save(&self.model.shelf);
+    pub(super) fn save_shelf(&mut self) {
+        if self.shelf_load_failed && self.cfg.shelf.persist {
+            match crate::shelf::load(false) {
+                Ok(mut original) => {
+                    original
+                        .retain(|old| !self.model.shelf.iter().any(|item| item.path == old.path));
+                    original.append(&mut self.model.shelf);
+                    self.model.shelf = original;
+                    self.shelf_load_failed = false;
+                }
+                Err(_) => {
+                    self.shelf_save_failed = true;
+                    self.save_warning(
+                        "Shelf could not be opened. Check shelf.json",
+                        ChipAction::RetryShelf,
+                    );
+                    return;
+                }
+            }
         }
+        self.shelf_save_failed = self.cfg.shelf.persist
+            && crate::shelf::save(&self.model.shelf)
+                .map_err(|err| {
+                    crate::logging::line(&format!("could not save Shelf: {err}"));
+                })
+                .is_err();
+        if self.shelf_save_failed {
+            self.save_warning("Shelf changes could not be saved", ChipAction::RetryShelf);
+        }
+    }
+
+    pub(super) fn remove_shelf(&mut self, id: u64, expired: bool) {
+        let Some(index) = self.model.shelf.iter().position(|item| item.id == id) else {
+            return;
+        };
+        let item = self.model.shelf[index].clone();
+        let recovered = match crate::shelf::recoverable_remove(&item) {
+            Ok(path) => path,
+            Err(err) => {
+                crate::logging::line(&format!("could not remove Shelf item: {err}"));
+                let mut chip = Chip::new("Could not move Shelf copy to recovery", Instant::now());
+                chip.tone = crate::ui_state::Tone::Warn;
+                self.model.interrupt(chip, Instant::now());
+                return;
+            }
+        };
+        let owned = item.owned;
+        self.model.shelf.remove(index);
+        if self.model.shelf_sel == Some(id) {
+            self.model.shelf_sel = None;
+        }
+        self.shots.retain(|(path, _)| path != &item.path);
+        if self.shelf_undo.len() == 64 {
+            self.shelf_undo.remove(0);
+        }
+        self.shelf_undo.push((item, recovered));
+        self.save_shelf();
+        let now = Instant::now();
+        let mut chip = Chip::new(
+            if expired {
+                "Screenshot expired"
+            } else {
+                "Removed from Shelf"
+            },
+            now,
+        );
+        chip.extra = vec![("Undo".into(), ChipAction::UndoShelf(id))];
+        if owned {
+            chip.open = Some(crate::shelf::recovery_dir());
+        }
+        self.model.push_chip(chip, now);
+    }
+
+    pub(super) fn undo_shelf_remove(&mut self, id: u64) {
+        let Some(index) = self.shelf_undo.iter().position(|(item, _)| item.id == id) else {
+            return;
+        };
+        let (item, recovered) = &self.shelf_undo[index];
+        if self
+            .model
+            .shelf
+            .iter()
+            .any(|current| current.path == item.path || current.id == item.id)
+        {
+            return;
+        }
+        let restore = item.owned.then(|| std::fs::rename(recovered, &item.path));
+        if let Some(Err(err)) = restore {
+            crate::logging::line(&format!("could not restore Shelf copy: {err}"));
+            self.save_warning("Could not restore Shelf copy", ChipAction::UndoShelf(id));
+            return;
+        }
+        self.model.shelf.push(item.clone());
+        self.shelf_undo.remove(index);
+        self.save_shelf();
     }
 
     /// Ask a worker for thumbnails of visible shelf tiles we do not have yet.

@@ -156,6 +156,8 @@ fn serve_connection(
                 } else if cmd.validate() && cmd.cmd == "action_run" {
                     // One per connection: it waits for the human, then answers one line.
                     return run_action_request(h, cmd, ui_tx);
+                } else if cmd.validate() && cmd.ack {
+                    return answer_write(h, cmd, ui_tx);
                 } else if cmd.validate() && cmd.wait {
                     // Like an ask: one per connection, held open for the answer.
                     return wait_for_press(h, cmd, ui_tx);
@@ -173,6 +175,23 @@ fn serve_connection(
                 return;
             }
         }
+    }
+}
+
+#[cfg(windows)]
+fn answer_write(
+    h: windows::Win32::Foundation::HANDLE,
+    cmd: hytte_proto::Cmd,
+    ui_tx: &Sender<UiEvent>,
+) {
+    use windows::Win32::Storage::FileSystem::WriteFile;
+    let (reply, rx) = crossbeam_channel::bounded(1);
+    if ui_tx.send(UiEvent::Cmd(cmd, Some(reply))).is_err() {
+        return;
+    }
+    if let Ok(result) = rx.recv_timeout(std::time::Duration::from_secs(120)) {
+        let line = format!("{result}\n");
+        let _ = unsafe { WriteFile(h, Some(line.as_bytes()), None, None) };
     }
 }
 

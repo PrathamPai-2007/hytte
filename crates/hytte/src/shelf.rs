@@ -40,25 +40,22 @@ static STORE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Load the persisted shelf, dropping entries whose file vanished, and delete the shelf's own
 /// files that no entry points to (left by a crash between staging and saving).
-pub fn load() -> Vec<ShelfItem> {
-    load_at(&list_path(), &store_dir())
+pub fn load(sweep_unused: bool) -> std::io::Result<Vec<ShelfItem>> {
+    load_at(&list_path(), &store_dir(), sweep_unused)
 }
 
-fn load_at(list: &Path, store: &Path) -> Vec<ShelfItem> {
-    let text = std::fs::read_to_string(list).ok();
-    let parsed = text.as_deref().map(serde_json::from_str::<Vec<ShelfItem>>);
-    let mut items = parsed
-        .as_ref()
-        .and_then(|r| r.as_ref().ok())
-        .cloned()
-        .unwrap_or_default();
-    items.retain(|i| i.path.exists());
-    // Only trust the list to say what is unused when it was read cleanly: a shelf.json that
-    // is missing or failed to parse must never turn the user's copies into "orphans".
-    if matches!(parsed, Some(Ok(_))) {
+fn load_at(list: &Path, store: &Path, sweep_unused: bool) -> std::io::Result<Vec<ShelfItem>> {
+    let data = match std::fs::read(list) {
+        Ok(data) => data,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err),
+    };
+    let mut items: Vec<ShelfItem> = serde_json::from_slice(&data)?;
+    items.retain(|item| item.path.exists());
+    if sweep_unused {
         sweep(store, &items);
     }
-    items
+    Ok(items)
 }
 
 /// Remove files and folders in the shelf folder that no item points to.
@@ -80,9 +77,49 @@ fn sweep(store: &Path, items: &[ShelfItem]) {
     }
 }
 
-pub fn save(items: &[ShelfItem]) {
-    if let Ok(t) = serde_json::to_string_pretty(items) {
-        let _ = crate::setup::write_file(&list_path(), t.as_bytes());
+pub fn save(items: &[ShelfItem]) -> std::io::Result<()> {
+    crate::setup::write_file(&list_path(), &serde_json::to_vec_pretty(items)?)
+}
+
+pub fn recovery_dir() -> PathBuf {
+    data_dir().join("shelf-recovery")
+}
+
+pub fn recoverable_remove(item: &ShelfItem) -> std::io::Result<PathBuf> {
+    recoverable_remove_at(item, &store_dir(), &recovery_dir())
+}
+
+fn recoverable_remove_at(
+    item: &ShelfItem,
+    store: &Path,
+    recovery: &Path,
+) -> std::io::Result<PathBuf> {
+    if !item.owned {
+        return Ok(item.path.clone());
+    }
+    if item.path.parent() != Some(store) {
+        return Err(std::io::Error::other(
+            "the owned copy is outside the Shelf folder",
+        ));
+    }
+    std::fs::create_dir_all(recovery)?;
+    let name = item
+        .path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("item");
+    let target = unique_in(recovery, name);
+    std::fs::rename(&item.path, &target)?;
+    Ok(target)
+}
+
+pub fn discard_staged(items: &[ShelfItem]) {
+    for item in items.iter().filter(|item| item.owned) {
+        let _ = if item.is_dir {
+            std::fs::remove_dir_all(&item.path)
+        } else {
+            std::fs::remove_file(&item.path)
+        };
     }
 }
 
@@ -369,20 +406,6 @@ pub fn add_text(cfg: &Shelf, items: &mut Vec<ShelfItem>, text: &str) -> usize {
     insert(cfg, items, staged)
 }
 
-/// Remove an item; deletes the file only if the shelf owns it.
-pub fn remove(items: &mut Vec<ShelfItem>, id: u64) {
-    if let Some(i) = items.iter().position(|i| i.id == id) {
-        let it = items.remove(i);
-        if it.owned {
-            let _ = if it.is_dir {
-                std::fs::remove_dir_all(&it.path)
-            } else {
-                std::fs::remove_file(&it.path)
-            };
-        }
-    }
-}
-
 /// Shell thumbnail (or file-type icon) as a 64x64 premultiplied BGRA tile.
 #[cfg(windows)]
 pub fn thumbnail(path: &Path) -> Option<crate::ui_state::ArtBitmap> {
@@ -537,14 +560,14 @@ mod tests {
         };
         // A list that fails to parse: nothing is deleted, nothing is loaded.
         std::fs::write(&list, "{ not json").unwrap();
-        assert!(load_at(&list, &store).is_empty());
+        assert!(load_at(&list, &store, true).is_err());
         assert!(kept.exists() && orphan.exists());
         // A missing list: same.
         std::fs::remove_file(&list).unwrap();
-        assert!(load_at(&list, &store).is_empty() && orphan.exists());
+        assert!(load_at(&list, &store, true).unwrap().is_empty() && orphan.exists());
         // A good list: the file it names stays, the orphan goes.
         std::fs::write(&list, serde_json::to_string(&[item]).unwrap()).unwrap();
-        assert_eq!(load_at(&list, &store).len(), 1);
+        assert_eq!(load_at(&list, &store, true).unwrap().len(), 1);
         assert!(kept.exists() && !orphan.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -561,9 +584,12 @@ mod tests {
         assert_eq!(add_paths(&cfg, &mut items, &[f.clone(), f.clone()]), 1);
         assert_eq!(add_paths(&cfg, &mut items, std::slice::from_ref(&f)), 0);
         assert_eq!(items[0].path, f);
-        let id0 = items[0].id;
-        remove(&mut items, id0);
-        assert!(f.exists(), "reference items never delete the original");
+        let recovery = dir.join("recovery");
+        assert_eq!(
+            recoverable_remove_at(&items[0], &dir, &recovery).unwrap(),
+            f
+        );
+        assert!(f.exists(), "reference items leave the original in place");
 
         cfg.max_items = 1;
         assert_eq!(add_paths(&cfg, &mut vec![], &[dir.join("missing")]), 0);
@@ -571,9 +597,12 @@ mod tests {
         assert_eq!(add_text(&Shelf::default(), &mut items, "hello world"), 1);
         assert!(items[0].path.exists() && items[0].owned);
         let p = items[0].path.clone();
-        let id0 = items[0].id;
-        remove(&mut items, id0);
+        let moved = recoverable_remove_at(&items[0], p.parent().unwrap(), &recovery).unwrap();
         assert!(!p.exists());
+        assert_eq!(std::fs::read_to_string(&moved).unwrap(), "hello world");
+        std::fs::rename(moved, &p).unwrap();
+        assert!(p.exists());
+        std::fs::remove_file(p).unwrap();
     }
 
     #[test]
@@ -603,9 +632,7 @@ mod tests {
         assert_eq!(insert(&cfg, &mut items, staged), 1);
         assert_eq!(items.len(), 2);
         assert!(!late.exists());
-        for it in items.clone() {
-            remove(&mut items, it.id);
-        }
+        discard_staged(&items);
         assert!(f.exists(), "the original is untouched");
     }
 }

@@ -5,10 +5,7 @@ use super::*;
 impl Renderer {
     // ------------------------------------------------------- tabs / ports / shelf
 
-    /// The pane switcher under a pane with neighbours: one icon per pane, the current one a
-    /// pill with its name. Drawn once, as chrome that stays put while the pages slide. While
-    /// paging, the old tab shrinks as the new one grows, each eased on its own (so a page
-    /// turned back halfway just turns back).
+    /// The selected pane expands into a named tab; neighbours stay as icons.
     pub(super) fn tab_strip(&self, fr: &Frame, w: f32, h: f32, fit: f32) {
         let (m, an) = (fr.model, fr.anim);
         let live = Panel::of(an.scene).is_some();
@@ -21,23 +18,23 @@ impl Renderer {
             return;
         }
         let (c, o) = (an.content(), an.out());
-        // Fade with the pane when the strip arrives or leaves; stay solid between two panes.
         let a = match (live, gone) {
             (true, true) => 1.0,
             (true, false) => c,
             (false, true) => o,
             (false, false) => return,
         };
-        // Leaving (collapsing to a compact scene): visible, but not clickable.
         let (mouse, n) = (self.mouse.get(), self.hits.borrow().len());
         if !live {
             self.mouse.set(None);
         }
         unsafe { self.rt.SetTransform(&mat(self.scale, self.ox.get(), 0.0)) };
         self.ca.set(a * fit);
-        // The pane on screen, not the selection: the timer setup card is no pane at all.
-        let on = |s: Scene| Panel::of(s).filter(|p| ps.contains(p));
-        let cur = on(an.scene);
+        let (cy, th) = (h - TAB_H / 2.0 - 2.0, 20.0);
+        let fg = self.fg();
+        // The scene on screen, not the selection: the timer setup card is no pane at all.
+        let current = |scene: Scene| Panel::of(scene).filter(|p| ps.contains(p));
+        let cur = current(an.scene);
         let weight = |p: Panel| {
             let i = ps.iter().position(|&q| q == p).unwrap_or(0);
             self.tw(
@@ -47,31 +44,35 @@ impl Renderer {
             )
         };
         let label = |p: Panel| text_w(m.panel_label(p)) + 10.0;
-        // Icons squeeze together when many panes (a dozen custom ones) would not fit.
+        // Icons squeeze together when many panes would not fit.
         let names: f32 = ps.iter().map(|&p| label(p) * weight(p)).sum();
         let icon = ((w - 64.0 - names) / ps.len() as f32).clamp(15.0, 26.0);
         let total: f32 = ps.iter().map(|&p| icon + label(p) * weight(p)).sum();
         let mut x = (w - total) / 2.0;
-        let (cy, th) = (h - TAB_H / 2.0 - 2.0, 20.0);
-        let fg = self.fg();
         let mut tip = None;
         for &p in &ps {
             let k = weight(p);
-            let tw = icon + label(p) * k;
-            let hov = self.hit(x, cy - th / 2.0, tw, th, Action::SelectPanel(p));
+            let tab_w = icon + label(p) * k;
+            let hov = self.hit(x, cy - th / 2.0, tab_w, th, Action::SelectPanel(p));
             if k > 0.01 {
-                let acc = self.accent.get();
-                self.fill_rr(x, cy - th / 2.0, tw, th, th / 2.0, self.cc(acc, 0.24 * k));
+                self.fill_rr(
+                    x,
+                    cy - th / 2.0,
+                    tab_w,
+                    th,
+                    th / 2.0,
+                    self.cc(self.accent.get(), 0.24 * k),
+                );
             } else if hov {
-                self.fill_rr(x, cy - th / 2.0, tw, th, th / 2.0, self.cc(fg, 0.06));
-                tip = Some((p, x + tw / 2.0));
+                self.fill_rr(x, cy - th / 2.0, tab_w, th, th / 2.0, self.cc(fg, 0.06));
+                tip = Some((p, x + tab_w / 2.0));
             }
             let ia = 0.42 + 0.53 * k.max(hov as u8 as f32 * 0.6);
             self.glyph_s(panel_glyph(p), x + icon / 2.0, cy, self.cc(fg, ia));
             if k > 0.01 {
                 unsafe {
                     self.rt.PushAxisAlignedClip(
-                        &rect(x, cy - th / 2.0, tw - 6.0, th),
+                        &rect(x, cy - th / 2.0, tab_w - 6.0, th),
                         D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                     );
                 }
@@ -86,7 +87,7 @@ impl Renderer {
                 );
                 unsafe { self.rt.PopAxisAlignedClip() };
             }
-            x += tw;
+            x += tab_w;
         }
         if m.pin_button {
             let (px, on) = (w - 26.0, m.pinned);
@@ -110,7 +111,7 @@ impl Renderer {
             };
             self.glyph_s(glyph, px, cy, self.cc(fg, a));
         }
-        // The hovered tab's name, in a small label just above it.
+        // Hovering an icon reveals its name just above the strip.
         if let Some((p, tx)) = tip {
             let lw = text_w(m.panel_label(p)) + 16.0;
             let (lx, ly) = (
@@ -159,8 +160,16 @@ impl Renderer {
         for (i, it) in page.iter().enumerate() {
             self.group(i as u8);
             let (x, y, s) = (x0 + i as f32 * 70.0, 14.0, 60.0);
-            let sel = m.shelf_sel == Some(it.id);
-            let hov = self.hit(x, y, s, s, Action::ShelfTile(it.id));
+            let batch = m.shelf_batch.as_ref();
+            let sel = batch.map_or(m.shelf_sel == Some(it.id), |ids| ids.contains(&it.id));
+            let eligible = !it.is_dir && crate::convert::batch_image(&it.path);
+            let hov = if batch.is_none() {
+                self.hit(x, y, s, s, Action::ShelfTile(it.id))
+            } else if eligible {
+                self.hit(x, y, s, s, Action::BatchSelect(it.id))
+            } else {
+                false
+            };
             self.fill_rr(
                 x,
                 y,
@@ -225,7 +234,7 @@ impl Renderer {
                 self.cc(self.fg(), if sel || hov { 0.95 } else { 0.7 }),
                 hov,
             );
-            if hov || sel {
+            if batch.is_none() && (hov || sel) && !it.owned {
                 let h2 = self.hit(
                     x + s - 14.0,
                     y - 5.0,
@@ -244,11 +253,58 @@ impl Renderer {
                 self.cross(x + s - 5.0, y + 4.0, 3.0, self.cc(self.fg(), a), 1.4);
             }
         }
-        if let Some(it) = m
+        if let Some(ids) = &m.shelf_batch {
+            let count = m.shelf.iter().filter(|item| ids.contains(&item.id)).count();
+            let label = if m.shelf_batch_running {
+                "Exporting…".into()
+            } else {
+                format!("{count} selected · choose an output folder after an action")
+            };
+            self.text(
+                &label,
+                &self.f.small_l,
+                16.0,
+                91.0,
+                w - 94.0,
+                22.0,
+                self.cc(self.fg(), 0.78),
+            );
+            self.button(
+                "Done",
+                w - 72.0,
+                91.0,
+                56.0,
+                22.0,
+                self.fg(),
+                Action::ShelfBatch,
+            );
+            for (i, &(label, op)) in crate::convert::BATCH_BUTTONS.iter().enumerate() {
+                let x = 16.0 + (i % 4) as f32 * 88.0;
+                let y = 121.0 + (i / 4) as f32 * 32.0;
+                let available = count > 0 && !m.shelf_batch_running;
+                if available {
+                    self.button(label, x, y, 84.0, 24.0, self.fg(), Action::BatchRun(op));
+                } else {
+                    self.text(label, &self.f.btn, x, y, 84.0, 24.0, self.cc(GRAY, 0.65));
+                }
+            }
+        } else if let Some(it) = m
             .shelf_sel
             .and_then(|id| m.shelf.iter().find(|i| i.id == id))
         {
-            let chips = m.chips_of(&it.path);
+            let mut chips: Vec<_> = m
+                .chips_of(&it.path)
+                .into_iter()
+                .map(|(label, op)| (label, Action::ShelfOp(it.id, op)))
+                .collect();
+            chips.push((
+                if it.owned {
+                    "Delete shelf copy"
+                } else {
+                    "Remove link"
+                },
+                Action::RemoveShelf(it.id),
+            ));
             let labels: Vec<&str> = chips.iter().map(|c| c.0).collect();
             // Chip width from the label length; each line centred, a new line when full.
             for (row, line) in crate::transforms::chip_lines(&labels, w - 8.0)
@@ -271,11 +327,25 @@ impl Renderer {
                         cw,
                         24.0,
                         PURPLE,
-                        Action::ShelfOp(it.id, *op),
+                        op.clone(),
                     );
                     x += cw + 6.0;
                 }
             }
+        } else if m
+            .shelf
+            .iter()
+            .any(|item| !item.is_dir && crate::convert::batch_image(&item.path))
+        {
+            self.button(
+                "Select images",
+                (w - 110.0) / 2.0,
+                92.0,
+                110.0,
+                24.0,
+                self.fg(),
+                Action::ShelfBatch,
+            );
         } else if !m.shelf.is_empty() {
             self.text(
                 "Drag a tile out to drop it anywhere",

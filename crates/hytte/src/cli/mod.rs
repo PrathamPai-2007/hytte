@@ -43,6 +43,8 @@ usage:
   hytte mcp                              # MCP server on stdio: agents can show cards, ask you, add notes, make panes, ask to run an action
   hytte mcp grant|revoke <action> | grants   # let an agent run one action without asking each time
   hytte pack <search|info|install|update|remove|list> [name] [--source <https-url|folder>]   # shared pane packs
+  hytte backup export FILE [--shelf]     # export local settings, notes and projects
+  hytte backup restore FILE --yes       # restore a trusted backup while Hytte is closed
   hytte doctor                           # check the setup and say how to fix what's wrong
   hytte ports [--all]                    # list dev-server listeners
   hytte kill :PORT [--force]             # stop whatever listens on PORT
@@ -459,6 +461,30 @@ fn jot_text(words: &[String], piped: Option<String>) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+fn require_write(mut cmd: hytte_proto::Cmd) {
+    cmd.ack = true;
+    if !cmd.validate() {
+        eprintln!("hytte: invalid input or size limit exceeded");
+        std::process::exit(2);
+    }
+    let timeout = if cmd.cmd == "shelf_add" { 125 } else { 5 };
+    match cmd
+        .to_line()
+        .ok()
+        .and_then(|line| request_reply(&line, timeout))
+    {
+        Some(reply) if reply.trim() == "ok" => {}
+        Some(reply) => {
+            eprintln!("hytte: {}", reply.trim());
+            std::process::exit(1);
+        }
+        None => {
+            eprintln!("hytte: no acknowledgement from the pill. Check Hytte before retrying.");
+            std::process::exit(1);
+        }
+    }
+}
+
 /// `hytte note [--keep] "text"` and `hytte todo "text"`: add to the Notes or To-do pane.
 /// With no text, whatever is piped in. Both exit 1 when there is no pill.
 fn cmd_jot(note: bool, args: &[String]) {
@@ -483,10 +509,7 @@ fn cmd_jot(note: bool, args: &[String]) {
     } else {
         hytte_proto::Cmd::todo_add(text)
     };
-    if !send_cmd(&cmd) {
-        eprintln!("hytte: daemon not running (nothing added)");
-        std::process::exit(1);
-    }
+    require_write(cmd);
 }
 
 /// `hytte shelf add <file>...`, or text piped in: put them on the pill's shelf.
@@ -532,11 +555,8 @@ fn cmd_shelf(args: &[String]) {
         let path = path.strip_prefix(r"\\?\").unwrap_or(&path).to_string();
         cmds.push(hytte_proto::Cmd::shelve_path(path));
     }
-    for c in &cmds {
-        if !send_cmd(c) {
-            eprintln!("hytte: daemon not running (nothing added)");
-            std::process::exit(1);
-        }
+    for cmd in cmds {
+        require_write(cmd);
     }
 }
 
@@ -948,6 +968,13 @@ pub fn run(args: &[String]) {
         "ports" => portscmd::list(&args[1..]),
         "kill" => portscmd::kill_cmd(&args[1..]),
         "setup" => cmd_setup(&args[1..]),
+        "backup" => match crate::backup::cli(&args[1..]) {
+            Ok(message) => println!("{message}"),
+            Err(error) => {
+                eprintln!("hytte: {error}");
+                std::process::exit(1);
+            }
+        },
         "doctor" => doctor::run(),
         "notify" => cmd_notify(&args[1..]),
         "card" => cmd_card(&args[1..]),

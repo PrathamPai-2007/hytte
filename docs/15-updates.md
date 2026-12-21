@@ -1,6 +1,6 @@
 # 15. Updates
 
-Hytte can update itself: it asks GitHub for the latest release, offers it on the pill, downloads the new `hytte.exe`, checks that it runs and reports the expected version, and swaps it into the same folder. Code: `crates/hytte/src/update.rs`.
+Hytte can update itself: it asks GitHub for the latest release, offers it on the pill, downloads the new `hytte.exe`, verifies the release digest and Windows signature, and replaces the executable in the same folder. Code: `crates/hytte/src/update.rs`.
 
 ## When it checks
 
@@ -16,14 +16,11 @@ One check at a time (`BUSY`).
 1. **Ask GitHub.** `curl.exe` fetches `https://api.github.com/repos/PrathamPai-2007/hytte/releases/latest` (latest published, non-draft release). `release_from_json` takes `tag_name` and the URL of this build's asset: `hytte.exe` on x64, `hytte-arm64.exe` on ARM64 (`ASSET`, picked by `cfg!(target_arch)`). A release without it is an error, so an ARM64 install is offered nothing from a release that predates ARM64 builds.
 2. **Compare.** `parse` turns `v1.2.3` (optional `v`, optional ignored `-suffix`) into `(1, 2, 3)`, compared numerically; `v1.2` or `latest` is not a version. Not newer than `CARGO_PKG_VERSION` ends the check.
 3. **Offer it.** The release goes into `OFFER` and the pill gets `UiEvent::UpdateOffer { tag, note }`. `Ui::show_update` shows a chip, "Hytte X is available", with the first real line of the release notes (no heading, bullet or "by @user" tail, ≤ 140 chars; `first_note`), and **Update** / **Later**. No message box, no focus change. It waits if another card is up or Hytte is paused or a game is in front, and folds away after 45 s (the next daily check offers again). **Later** (`ChipAction::UpdateLater`) writes the tag to `%APPDATA%\Hytte\update-skip`.
-4. **Install** (`update::install_pending` on **Update**; work in `install`), on a worker thread. A card says "Updating to X…"; any failure becomes a card:
-   1. Write an empty `hytte.exe.new` next to the running exe. If that fails the folder isn't writable (for example `Program Files`); the card says so and points to a manual download.
-   2. Download the asset into `hytte.exe.new`.
-   3. **Verify it runs.** `hytte.exe.new --version` (killed after 10 s) must print exactly `hytte <tag without v>`. This catches a truncated download or a tag that doesn't match its build.
-   4. **Swap.** Rename `hytte.exe` → `hytte.exe.old` (a running exe can be renamed, not overwritten), then `hytte.exe.new` → `hytte.exe`; if the second fails the first is undone.
-5. **Restart.** `spawn_detached` starts the new exe, then `window::quit()` (same clean exit as tray Quit). The new process waits up to 5 s for the single-instance mutex, then `update::cleanup` deletes `hytte.exe.old`.
+4. **Verify before execution.** Download the architecture-specific GitHub asset into a staging executable. Match it against the release entry's SHA-256 digest and verify its Authenticode signature. Official builds configured with a signer fingerprint also require that certificate.
+5. **Try the update.** The current executable becomes `.previous.exe` and supervises the new process. The new build acknowledges the expected version after its window and message loop are ready. Only then is the backup retired.
+6. **Recover.** If the candidate fails to start in 30 seconds, the supervisor restores the previous build. It keeps the unsuccessful binary as `.failed.exe` and skips that version on automatic checks. If interrupted during installation, the previous executable remains beside the install for manual recovery.
 
-The exe keeps its path, so autostart, the Start Menu shortcut and the `PATH` entry keep working. Every step is logged to `hytte.log` with an `update:` prefix.
+The executable keeps its install path, so autostart, shortcuts, and PATH entries keep working. Update results are logged in `hytte.log`.
 
 ## Why curl.exe
 
@@ -31,9 +28,7 @@ Windows 10 1803+ ships `curl.exe` in `System32`. Using it by absolute path from 
 
 ## Signing
 
-Hytte is **not** code-signed (no Authenticode certificate), so SmartScreen may warn about a freshly downloaded `hytte.exe`. Updates are not signature-checked: trust rests on HTTPS to GitHub and the `--version` check.
-
-Version 1.6.0 was the exception: it only runs a download with a matching minisign signature (`hytte.exe.minisig`). Releases up to 1.9.0 carried one; 1.9.1 and later don't. The updater only looks at the latest release, so a 1.6.0 install can no longer update itself and says the release "has no hytte.exe.minisig": update it by hand.
+The release workflow signs both architectures before packaging when `HYTTE_SIGNER_SHA256` is configured. Set it to the SHA-256 fingerprint of the publisher certificate. The signing step also needs the base64 PFX and password in the `HYTTE_SIGNING_PFX` and `HYTTE_SIGNING_PASSWORD` secrets, and a timestamp service URL in the `HYTTE_SIGNING_TIMESTAMP` variable. Unsigned releases can still be installed manually from GitHub Releases.
 
 ## Scoop installs
 
@@ -45,37 +40,8 @@ The release workflow ([section 13](13-testing-and-release.md#how-a-release-is-bu
 
 ## Testing an update
 
-Only a **debug** build honours the testing variables, so nobody can redirect a release build:
+In a debug build, `hytte __update` downloads and verifies a candidate without swapping executables. `HYTTE_UPDATE_API` can point this diagnostic at a fixture with a valid asset digest. The normal install path requires the official release asset URL.
 
-- `HYTTE_UPDATE_API`: replaces the GitHub URL; curl reads `file://` (debug builds don't force HTTPS).
-- `hytte __update`: runs check, download, verification and install in the terminal, without the pill, printing `installed vX` or `refused: why`.
-
-A full local run:
-
-```powershell
-$t = "$env:TEMP\hytte-upd"; mkdir "$t\inst", "$t\srv" -Force | Out-Null
-# 1. The "installed" build: whatever is in Cargo.toml now.
-cargo build; Copy-Item target\debug\hytte.exe "$t\inst\"
-# 2. The "new release": same code, version 9.9.9. Edit crates/hytte/Cargo.toml to 9.9.9, then:
-cargo build; Copy-Item target\debug\hytte.exe "$t\srv\"      # ...and put the version back.
-# 3. A fake "latest release" answer.
-$u = { param($f) "file:///" + ("$t\srv\$f" -replace '\\','/') }
-@{ tag_name = "v9.9.9"; assets = @(
-  @{ name = "hytte.exe"; browser_download_url = (& $u "hytte.exe") }) } |
-  ConvertTo-Json -Depth 4 | Set-Content "$t\srv\latest.json"
-# 4. Run the update from the installed copy.
-$env:HYTTE_UPDATE_API = & $u "latest.json"
-& "$t\inst\hytte.exe" __update
-```
-
-Check that:
-
-- It prints `installed v9.9.9`; `inst\hytte.exe --version` says 9.9.9 and `hytte.exe.old` is left beside it.
-- A tag that doesn't match the exe (say `v9.9.8` pointing at the 9.9.9 build) is refused with "the download doesn't look right".
-- A folder you can't write to (`icacls <dir> /deny "%USERNAME%:(W,AD)"`) gives a clear error and changes nothing.
-
-To see the chip, run the daemon from `inst` with the variable set and use the tray's **Check for updates…** (quit any installed Hytte first).
-
-The unit tests in `update.rs` cover the version parser, the release-notes line, the release JSON and the per-architecture asset.
+For a startup rollback check, test in an isolated install on Windows. Confirm that a candidate that reaches the window loop retires the backup, and a candidate that exits before acknowledging startup restores the previous exe.
 
 Back to the [index](README.md).

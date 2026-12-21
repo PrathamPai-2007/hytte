@@ -2,6 +2,7 @@
 
 use super::forecast::WIDE_OFFER_MS;
 use super::*;
+use crate::ui_state::Tone;
 
 impl Ui {
     pub(super) fn handle_events(&mut self, hwnd: HWND) {
@@ -10,8 +11,56 @@ impl Ui {
             self.model.inbox.focus_start.get_or_insert(now);
         }
         let events: Vec<UiEvent> = std::mem::take(&mut *self.shared.pending.lock().unwrap());
-        for e in events {
+        for event in events {
+            let e = match event {
+                UiEvent::DownloadEvent(generation, event) => {
+                    if !crate::downloads::is_current(generation) {
+                        continue;
+                    }
+                    *event
+                }
+                event => event,
+            };
             match e {
+                UiEvent::BackupChooser(mode) => self.backup_dialog(hwnd, mode),
+                UiEvent::BackupResult(result, success) => {
+                    let mut chip = Chip::new(
+                        if success {
+                            "Backup operation complete"
+                        } else {
+                            "Backup operation failed"
+                        },
+                        now,
+                    );
+                    chip.note = result
+                        .lines()
+                        .next()
+                        .map(|line| line.chars().take(80).collect());
+                    chip.copy = Some(result);
+                    chip.hold = Duration::from_secs(45);
+                    chip.tone = if success { Tone::Done } else { Tone::Warn };
+                    self.model.interrupt(chip, now);
+                }
+                UiEvent::DownloadEvent(..) => {}
+                UiEvent::DownloadProblem(error) => {
+                    crate::logging::line(&format!("Downloads: {error}"));
+                    let mut chip = Chip::new("Downloads folder unavailable · retrying", now);
+                    chip.tone = crate::ui_state::Tone::Warn;
+                    self.model.push_chip(chip, now);
+                }
+                UiEvent::ReplayWelcome => {
+                    self.welcome = Some((crate::welcome::Tour::Intro, 0));
+                    self.model.peek(Panel::Home, now + Duration::from_secs(10));
+                    self.hover = true;
+                    let already_showing = self.model.chip.as_ref().is_some_and(|chip| {
+                        chip.extra.iter().any(|(_, action)| {
+                            matches!(action, ChipAction::Welcome(_) | ChipAction::WelcomeSkip)
+                        })
+                    });
+                    if already_showing {
+                        self.model.dismiss_chip();
+                    }
+                }
                 UiEvent::Brightness(seq, reading) => self.receive_brightness(seq, reading),
                 UiEvent::Task(mut u) => {
                     // The pane a row lives in is known only once it is in the model.
@@ -91,6 +140,16 @@ impl Ui {
                         .as_ref()
                         .is_some_and(|(id, _)| self.model.inbox_task(id).is_some());
                     if let (true, Some((id, failed))) = (shown, &finished) {
+                        use crate::config::Delivery;
+                        let rule = if *failed {
+                            self.cfg.notifications.failed
+                        } else {
+                            self.cfg.notifications.completed
+                        };
+                        let route = self.cfg.notifications.route(rule, self.model.holding());
+                        if route == Delivery::Mute {
+                            continue;
+                        }
                         self.model.task_outcome(id, now);
                         if self.model.holding() {
                             // A Focus session: counted, told when it ends.
@@ -99,7 +158,7 @@ impl Ui {
                             } else {
                                 self.model.held.done += 1;
                             }
-                        } else if secs > 0 && !self.model.browsing {
+                        } else if route == Delivery::Interrupt && secs > 0 && !self.model.browsing {
                             self.model.peek(pane, now + Duration::from_secs(secs));
                         }
                     }
@@ -112,73 +171,88 @@ impl Ui {
                     self.cfg.calendar.lead_min as i64 * 60_000,
                     now,
                 ),
-                UiEvent::DownloadDone { name, path } if self.model.holding() => {
-                    if self.cfg.downloads.enabled {
-                        self.model.download_outcome(&name, &path, now);
-                        self.model.held.downloads += 1;
-                    }
-                }
                 UiEvent::DownloadDone { name, path } => {
-                    if self.cfg.downloads.enabled {
+                    use crate::config::Delivery;
+                    let route = self
+                        .cfg
+                        .notifications
+                        .route(self.cfg.notifications.downloads, self.model.holding());
+                    if self.cfg.downloads.enabled && route != Delivery::Mute {
                         self.model.download_outcome(&name, &path, now);
-                        let mut c = Chip::new(format!("{name} finished downloading"), now);
-                        c.prio = crate::ui_state::Prio::Alert;
-                        c.key = Some(format!("download:{}", path.display()));
-                        c.open = Some(path.clone());
-                        c.extra = vec![("Shelve".into(), ChipAction::Shelve(path))];
-                        self.model.push_chip(c, now);
-                    }
-                }
-                UiEvent::Hog(alert) if self.model.holding() => {
-                    self.model.held.warnings += 1;
-                    self.model.inbox.record(crate::ui_state::Outcome {
-                        key: crate::ui_state::OutcomeKey::ResourceWarning(
-                            alert.exe.to_ascii_lowercase(),
-                        ),
-                        text: alert.summary(),
-                        status: "Resource warning",
-                        tone: crate::ui_state::Tone::Warn,
-                        at: now,
-                        terminal: None,
-                    });
-                }
-                UiEvent::Hog(a) => {
-                    // Never over another card (it waits its turn), and never for a process the
-                    // user muted.
-                    let muted = self.model.hog_ignore.contains(&a.exe.to_ascii_lowercase());
-                    if !muted {
-                        let mut c = Chip::new(a.summary(), now);
-                        c.prio = crate::ui_state::Prio::Alert;
-                        c.key = Some(format!("hog:{}", a.exe.to_ascii_lowercase()));
-                        c.tone = crate::ui_state::Tone::Warn;
-                        c.hold = Duration::from_secs(20);
-                        c.extra = vec![
-                            ("Kill".into(), ChipAction::KillPid(a.pid, a.exe.clone())),
-                            ("Ignore".into(), ChipAction::IgnoreExe(a.exe)),
-                        ];
-                        self.model.push_chip(c, now);
-                    }
-                }
-                UiEvent::ShelfAdd(job) => {
-                    // Copying (shelf.mode = "copy") and writing text snippets can take
-                    // a while: do the file work on a worker so the pill keeps animating.
-                    let cfg = self.cfg.shelf.clone();
-                    let existing = crate::shelf::paths(&self.model.shelf);
-                    let room = crate::shelf::room(&cfg, &self.model.shelf);
-                    let sh = self.shared.clone();
-                    std::thread::spawn(move || {
-                        let staged = crate::shelf::stage(
-                            &cfg,
-                            &job.paths,
-                            job.text.as_deref(),
-                            &existing,
-                            room,
-                        );
-                        if !staged.is_empty() {
-                            push_event(&sh, UiEvent::ShelfStaged(staged));
+                        if self.model.holding() {
+                            self.model.held.downloads += 1;
                         }
-                    });
+                        if route == Delivery::Interrupt {
+                            let mut c = Chip::new(format!("{name} finished downloading"), now);
+                            c.prio = crate::ui_state::Prio::Alert;
+                            c.key = Some(format!("download:{}", path.display()));
+                            c.open = Some(path.clone());
+                            c.extra = vec![("Shelve".into(), ChipAction::Shelve(path))];
+                            self.model.push_chip(c, now);
+                        }
+                    }
                 }
+                UiEvent::Hog(alert) => {
+                    use crate::config::Delivery;
+                    let exe = alert.exe.to_ascii_lowercase();
+                    let route = self
+                        .cfg
+                        .notifications
+                        .route(self.cfg.notifications.resources, self.model.holding());
+                    if route == Delivery::Mute || self.model.hog_ignore.contains(&exe) {
+                        continue;
+                    }
+                    let text = alert.summary();
+                    self.model.inbox.record(crate::ui_state::Outcome::new(
+                        crate::ui_state::OutcomeKey::ResourceWarning(exe.clone()),
+                        text.clone(),
+                        "Resource warning",
+                        Tone::Warn,
+                        now,
+                    ));
+                    if self.model.holding() {
+                        self.model.held.warnings += 1;
+                    }
+                    if route == Delivery::Interrupt {
+                        let mut chip = Chip::new(text, now);
+                        chip.prio = crate::ui_state::Prio::Alert;
+                        chip.key = Some(format!("hog:{exe}"));
+                        chip.tone = Tone::Warn;
+                        chip.hold = Duration::from_secs(20);
+                        chip.extra = vec![
+                            (
+                                "Kill".into(),
+                                ChipAction::KillPid(alert.pid, alert.exe.clone()),
+                            ),
+                            ("Ignore".into(), ChipAction::IgnoreExe(alert.exe)),
+                        ];
+                        self.model.push_chip(chip, now);
+                    }
+                }
+                UiEvent::ShelfWrite(job, reply) => self.stage_shelf(job, Some(reply)),
+                UiEvent::ShelfWriteStaged(staged, reply) => {
+                    if self.shelf_load_failed && self.cfg.shelf.persist {
+                        self.save_shelf();
+                    }
+                    let before = self.model.shelf.len();
+                    let message = if self.paused || self.gaming {
+                        crate::shelf::discard_staged(&staged);
+                        "The pill is paused or in game mode"
+                    } else if self.shelf_load_failed && self.cfg.shelf.persist {
+                        crate::shelf::discard_staged(&staged);
+                        "Could not open the Shelf. Check shelf.json"
+                    } else if self.add_staged(staged, now) == 0 {
+                        "Nothing added. The Shelf is full, the item is already there, or the source could not be read or copied"
+                    } else if self.shelf_save_failed {
+                        let rejected = self.model.shelf.split_off(before);
+                        crate::shelf::discard_staged(&rejected);
+                        "Could not save the Shelf"
+                    } else {
+                        "ok"
+                    };
+                    let _ = reply.send(message.into());
+                }
+                UiEvent::ShelfAdd(job) => self.stage_shelf(job, None),
                 UiEvent::ShelfStaged(staged) => {
                     if crate::shelf::take_too_big() {
                         let mb = crate::shelf::COPY_LIMIT / (1024 * 1024);
@@ -267,6 +341,17 @@ impl Ui {
                         chip.tone = crate::ui_state::Tone::Warn;
                         self.model.interrupt(chip, now);
                     }
+                }
+                UiEvent::BatchDone(r) => {
+                    self.model.shelf_batch_running = false;
+                    let mut chip = Chip::new(r.summary, now);
+                    chip.note = r.open.as_ref().map(|path| path.display().to_string());
+                    chip.extra = vec![("Details".into(), ChipAction::BatchDetails)];
+                    chip.open = r.open;
+                    chip.copy = r.copy;
+                    chip.prio = crate::ui_state::Prio::Card;
+                    chip.hold = Duration::from_secs(45);
+                    self.model.interrupt(chip, now);
                 }
                 UiEvent::DropDone(r) => {
                     self.anim.squash();
@@ -418,6 +503,11 @@ impl Ui {
     /// state derived from the config needs refreshing. Lowering `[shelf] max_items` keeps
     /// the tiles already there and only limits new ones.
     pub(super) fn apply_config(&mut self, new: Config) {
+        if new.panes.inbox_history != self.cfg.panes.inbox_history
+            || new.panes.inbox_keep_errors != self.cfg.panes.inbox_keep_errors
+        {
+            self.model.inbox.dirty = true;
+        }
         let hotkey_changed = new.general.hotkey != self.cfg.general.hotkey
             || new.general.monitor_hotkey != self.cfg.general.monitor_hotkey
             || new.general.note_hotkey != self.cfg.general.note_hotkey
@@ -438,10 +528,9 @@ impl Ui {
         if new.hog != self.cfg.hog {
             crate::ports::reconfigure_hog(new.hog.clone());
         }
-        if new.downloads.enabled {
-            crate::downloads::start(new.downloads.clone());
-        } else {
+        if new.downloads != self.cfg.downloads {
             self.model.tasks.retain(|t| t.source != "download");
+            crate::downloads::reconfigure(new.downloads.clone());
         }
         if new.calendar.enabled {
             crate::calendar::start();
@@ -459,6 +548,8 @@ impl Ui {
         if !new.general.pin_button {
             self.model.pinned = false;
         }
+        self.model.notifications = Some(new.notifications.clone());
+        self.model.focus_presets.clone_from(&new.timer.presets);
         self.model.rounds = new.timer.rounds;
         self.model.apply_ai(&new.ai);
         self.model.apply_panes(&new.panes);

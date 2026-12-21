@@ -25,8 +25,18 @@ pub fn look(theme: &str) -> (bool, [f32; 3]) {
     win::look(theme)
 }
 
-/// Ends the daemon the way the tray's Quit does (tray icon removed, message loop left).
-/// Safe from any thread; does nothing before the window exists.
+/// Asks the pill to display the welcome tour again.
+#[cfg(windows)]
+pub fn choose_backup(export: Option<bool>) {
+    win::choose_backup(export);
+}
+
+#[cfg(windows)]
+pub fn replay_welcome() {
+    win::replay_welcome();
+}
+
+/// Ends the daemon the way the tray's Quit does. Safe from any thread.
 pub fn quit() {
     #[cfg(windows)]
     win::quit();

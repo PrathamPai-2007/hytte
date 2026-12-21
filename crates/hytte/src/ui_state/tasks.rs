@@ -436,6 +436,22 @@ impl Model {
         self.tasks
             .iter()
             .filter(|t| self.visible(t))
+            .filter(|task| {
+                let Some(rules) = &self.notifications else {
+                    return true;
+                };
+                let rule =
+                    if task.source == "download" && task.event == hytte_proto::TaskEvent::Done {
+                        rules.downloads
+                    } else if task.failed() {
+                        rules.failed
+                    } else if task.event == hytte_proto::TaskEvent::Done {
+                        rules.completed
+                    } else {
+                        return true;
+                    };
+                rules.route(rule, self.holding()) == crate::config::Delivery::Interrupt
+            })
             .min_by(|a, b| Self::row_order(a, b))
     }
 }

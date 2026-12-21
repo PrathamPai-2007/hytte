@@ -132,7 +132,7 @@ No reply on timeout or dismissal, nor while Hytte is paused or in game mode (the
 
 ## Script commands: `Cmd`
 
-Requests that aren't tasks (`hytte notify`, `hytte card`, `hytte shelf add`, `hytte note`, `hytte todo`, `hytte pane set`; [section 5](05-cli.md)), as a `hytte_proto::Cmd`. All are one-way except a `card` sent with `wait`. `cmd` is one of `notify`, `card`, `shelf_add`, `pane_set`, `note_add`, `todo_add`; any other value fails validation.
+Requests that aren't tasks (`hytte notify`, `hytte card`, `hytte shelf add`, `hytte note`, `hytte todo`, `hytte pane set`; [section 5](05-cli.md)), as a `hytte_proto::Cmd`. Writes are one-way by default. `card` accepts `wait`, and `shelf_add`, `note_add`, and `todo_add` accept `ack: true`. `cmd` is one of `notify`, `card`, `shelf_add`, `pane_set`, `note_add`, `todo_add`; any other value fails validation.
 
 | `cmd` | Fields it uses | Limits |
 |---|---|---|
@@ -151,7 +151,7 @@ The cross-field rules in `Cmd::validate`: card fields (`title`, `progress`, `ico
 {"v":1,"cmd":"shelf_add","text":"a snippet to keep"}
 ```
 
-A `Cmd` has no `task_id` or `name`, so it never parses as the other types, and the daemon replies nothing (except to a waited-on `card`). Paused or in game mode it does nothing (a shelf add would open the pill, and a `pane_set` is dropped); a `notify` card never covers another card; shelf work uses the drop worker (`UiEvent::ShelfAdd`).
+A `Cmd` has no `task_id` or `name`, so it never parses as the other types, and these commands use the same NDJSON framing. An acknowledged write keeps its connection open for one plain-text line. The daemon replies `ok` after applying the write and saving configured persistence, or sends the reason it could not apply it. Acknowledged writes are refused while paused or in game mode. A client that times out should check the pill before retrying. Older clients keep their one-way behavior.
 
 ### Notes and to-dos: `note_add` and `todo_add`
 
@@ -160,7 +160,7 @@ A `Cmd` has no `task_id` or `name`, so it never parses as the other types, and t
 {"v":1,"cmd":"todo_add","text":"ship it"}
 ```
 
-`text`: non-blank, up to `MAX_JOT_BYTES` (8000) bytes; the pane keeps 2000 characters. `keep` (`note_add` only) stops the note leaving after 24 hours. No `path`, `id` or card fields. The daemon replies nothing; it adds to `jot.json`'s list like typing does.
+`text`: non-blank, up to `MAX_JOT_BYTES` (8000) bytes; the pane keeps 2000 characters. `keep` (`note_add` only) stops the note leaving after 24 hours. No `path`, `id` or card fields. The daemon adds the item to `jot.json` like typing does. Set `ack: true` to receive the write result.
 
 ### Live cards: `card`
 

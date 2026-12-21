@@ -75,6 +75,11 @@ Type your own value and save the file; it applies at once."
     ))
 }
 
+enum SettingValue {
+    Standard(Val),
+    Text(String),
+}
+
 struct State {
     rend: Renderer,
     cfg: Config,
@@ -101,6 +106,7 @@ struct State {
     last_scroll: Instant,
     /// A note over the page (what "Custom" asked for) and when it appeared.
     toast: Option<(String, Instant)>,
+    unsaved: std::collections::BTreeMap<&'static str, SettingValue>,
     /// What was typed to filter the rows.
     query: String,
     packs: PackBrowser,
@@ -224,6 +230,7 @@ pub fn open(cfg: &Config) {
                 last_frame: now,
                 last_scroll: now - Duration::from_secs(10),
                 toast: None,
+                unsaved: Default::default(),
                 query: String::new(),
                 packs: PackBrowser::default(),
                 pack_result: None,
@@ -237,6 +244,22 @@ pub fn open(cfg: &Config) {
 
 /// Close the window if it is open. Quit calls this so the window's GPU objects are released on
 /// the UI thread, not at process exit (see `window.rs`, where `Ui` is dropped for the same reason).
+pub fn open_filtered(cfg: &Config, query: &str) {
+    open(cfg);
+    if let Ok(hwnd) = unsafe { FindWindowW(w!("HytteSettings"), None) } {
+        with(
+            |state, hwnd| {
+                state.query = query.into();
+                state.target = 0.0;
+                state.scroll.set_target(0.0);
+                state.scroll.snap();
+                redraw(state, hwnd);
+            },
+            hwnd,
+        );
+    }
+}
+
 pub fn close() {
     if let Ok(h) = unsafe { FindWindowW(w!("HytteSettings"), None) } {
         unsafe {
@@ -318,6 +341,7 @@ fn redraw(s: &mut State, hwnd: HWND) {
         )
     });
     let view = SettingsView {
+        unsaved: !s.unsaved.is_empty(),
         mouse: s.mouse,
         pressed: s.pressed,
         light: s.light,
@@ -492,12 +516,8 @@ fn scrub_done(s: &mut State) {
     }
 }
 
-fn set_skin(s: &mut State, v: &str) {
-    match config::set_text("general.skin", v) {
-        Ok(Some(cfg)) => s.cfg = cfg,
-        Ok(None) => crate::logging::line("settings window: config.toml has a mistake in it"),
-        Err(e) => crate::logging::line(&format!("settings window: {e}")),
-    }
+fn set_skin(s: &mut State, value: &str) {
+    save_setting(s, "general.skin", SettingValue::Text(value.into()));
 }
 
 /// A key pressed while a hotkey row waits for its combination.
@@ -526,24 +546,35 @@ fn capture_key(s: &mut State, hwnd: HWND, vk: u32) {
     };
     s.capture = None;
     if let Some(spec) = spec {
-        match config::set_text(key, &spec) {
-            Ok(Some(cfg)) => s.cfg = cfg,
-            Ok(None) => crate::logging::line("settings window: config.toml has a mistake in it"),
-            Err(e) => crate::logging::line(&format!("settings window: {e}")),
-        }
+        save_setting(s, key, SettingValue::Text(spec));
     }
     redraw(s, hwnd);
 }
 
-fn set(s: &mut State, key: &'static str, v: Val) {
-    match config::set(key, v) {
+fn set(s: &mut State, key: &'static str, value: Val) {
+    save_setting(s, key, SettingValue::Standard(value));
+}
+
+fn save_setting(s: &mut State, key: &'static str, value: SettingValue) {
+    let result = match &value {
+        SettingValue::Standard(value) => config::set(key, *value),
+        SettingValue::Text(value) => config::set_text(key, value),
+    };
+    match result {
         Ok(Some(cfg)) => {
             (s.light, s.accent) = crate::window::look(&cfg.general.theme);
             refresh_script_names(&cfg);
             s.cfg = cfg;
+            s.unsaved.remove(key);
         }
-        Ok(None) => crate::logging::line("settings window: config.toml has a mistake in it"),
-        Err(e) => crate::logging::line(&format!("settings window: {e}")),
+        result => {
+            let error = result.err().map_or_else(
+                || "Fix config.toml and try again".into(),
+                |err| err.to_string(),
+            );
+            crate::logging::line(&format!("settings window: {error}"));
+            s.unsaved.insert(key, value);
+        }
     }
 }
 
@@ -731,21 +762,28 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                                 open_config(&s.cfg);
                             }
                             Action::OpenManual => open_manual(),
+                            Action::BackupChoose(mode) => {
+                                crate::window::choose_backup(mode);
+                                let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                                return;
+                            }
+                            Action::ReplayWelcome => {
+                                crate::window::replay_welcome();
+                                let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                                return;
+                            }
+                            Action::RetrySettings => {
+                                for (key, value) in std::mem::take(&mut s.unsaved) {
+                                    save_setting(s, key, value);
+                                }
+                            }
                             Action::BrowsePacks | Action::PackInfo(_) | Action::InstallPack(_) => {
                                 pack_request(s, hwnd, a);
                             }
                             Action::ToggleMore(card) => s.rend.toggle_more(card),
                             Action::PaneMove(k, dir) => {
                                 let order = crate::ui_state::move_pane(&s.cfg.panes.order, k, dir);
-                                match config::set_text("panes.order", &order) {
-                                    Ok(Some(cfg)) => s.cfg = cfg,
-                                    Ok(None) => crate::logging::line(
-                                        "settings window: config.toml has a mistake in it",
-                                    ),
-                                    Err(e) => {
-                                        crate::logging::line(&format!("settings window: {e}"))
-                                    }
-                                }
+                                save_setting(s, "panes.order", SettingValue::Text(order));
                             }
                             _ => {}
                         }

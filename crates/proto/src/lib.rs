@@ -275,6 +275,9 @@ pub struct Cmd {
     /// A `note_add` note that stays, instead of leaving after 24 hours.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep: bool,
+    /// Ask the daemon to acknowledge a note, to-do or shelf write.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ack: bool,
 }
 
 /// Longest argument an `action_run` may carry (it becomes `HYTTE_ARG`). It is what the Allow
@@ -432,6 +435,7 @@ impl Cmd {
                     "card" | "pane_set" | "action_run" | "pane_get"
                 ))
             || (self.keep && self.cmd != "note_add")
+            || (self.ack && !matches!(self.cmd.as_str(), "note_add" | "todo_add" | "shelf_add"))
         {
             return false;
         }
@@ -834,6 +838,19 @@ mod tests {
         let mut m = HytteMessage::start("t", "x");
         m.progress = Some(101);
         assert!(!m.validate());
+    }
+
+    #[test]
+    fn write_acknowledgements_are_opt_in_and_only_for_supported_writes() {
+        let mut cmd = Cmd::shelve_text("example");
+        assert!(!cmd.ack);
+        cmd.ack = true;
+        let line = cmd.to_line().unwrap();
+        let decoded: Cmd = serde_json::from_str(&line).unwrap();
+        assert!(decoded.ack && decoded.validate());
+        let mut notify = Cmd::notify("example");
+        notify.ack = true;
+        assert!(!notify.validate());
     }
 
     #[test]

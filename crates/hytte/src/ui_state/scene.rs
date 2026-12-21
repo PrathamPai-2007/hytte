@@ -293,6 +293,29 @@ impl Model {
         }
     }
 
+    pub fn available_panes(&self) -> impl Iterator<Item = Panel> + '_ {
+        Panel::arranged(&self.panes.order)
+            .into_iter()
+            .filter(|pane| match *pane {
+                Panel::Home => true,
+                Panel::Shelf => self.panes.shelf,
+                Panel::Media => self.panes.media,
+                Panel::Tasks => self.panes.tasks,
+                Panel::Agents => self.panes.agents,
+                Panel::Timer => self.panes.timer,
+                Panel::Power => self.panes.power,
+                Panel::Notes => self.panes.notes,
+                Panel::Todo => self.panes.todo,
+                Panel::Weather => self.panes.weather,
+                Panel::Ask => self.ask_shown(),
+                Panel::Inbox => self.panes.inbox,
+                Panel::Script(i) => {
+                    usize::from(i) < self.scripts.len() && self.panes.script_on(usize::from(i))
+                }
+                Panel::Projects | Panel::Search => false,
+            })
+    }
+
     pub fn panels(&self) -> Vec<Panel> {
         let mut v = vec![];
         if self.panes.shelf && (!self.shelf.is_empty() || self.clips_shown()) {
@@ -303,13 +326,13 @@ impl Model {
         }
         // The quick controls are the home pane: they cannot be switched off.
         v.push(Panel::Home);
-        if self.panes.notes {
+        if self.panes.notes && !self.jot.notes().is_empty() {
             v.push(Panel::Notes);
         }
-        if self.panes.todo {
+        if self.panes.todo && !self.jot.todos().is_empty() {
             v.push(Panel::Todo);
         }
-        if self.panes.weather {
+        if self.panes.weather && self.weather_place.is_some() {
             v.push(Panel::Weather);
         }
         if self.ask_shown() {
@@ -341,6 +364,14 @@ impl Model {
         }
         if self.selected == Some(Panel::Projects) {
             v.push(Panel::Projects);
+        }
+        if let Some(pane) = self
+            .selected
+            .filter(|pane| self.browsed_pane == Some(*pane))
+        {
+            if !v.contains(&pane) && self.available_panes().any(|p| p == pane) {
+                v.push(pane);
+            }
         }
         if self.panes.order.is_empty() {
             return v;
@@ -529,8 +560,11 @@ impl Model {
             Scene::ExpNotes | Scene::ExpTodo => (380.0, self.jot_h(scene) + tab),
             Scene::ExpWeather => (380.0, self.weather_h() + tab),
             Scene::ExpAsk => (380.0, self.ask_h() + tab),
-            Scene::ExpInbox => (380.0, self.inbox_height() + tab),
-            Scene::ExpSearch => (380.0, 203.0 + tab),
+            Scene::ExpInbox => (460.0, self.inbox_height() + tab),
+            #[cfg(windows)]
+            Scene::ExpSearch => (400.0, crate::render::search::height(self) + tab),
+            #[cfg(not(windows))]
+            Scene::ExpSearch => (400.0, 281.0 + tab),
             Scene::ExpProjects => (380.0, 265.0 + tab),
             Scene::ExpAi => (380.0, self.ai_card_h()),
             Scene::ExpScript(i) => (380.0, self.script_h(i) + tab),
@@ -555,7 +589,13 @@ impl Model {
                 380.0,
                 self.shelf_tiles_h()
                     + self.clips_h()
-                    + if self.shelf.is_empty() { 10.0 } else { 0.0 }
+                    + if !self.shelf.is_empty() {
+                        0.0
+                    } else if self.clips_shown() {
+                        10.0
+                    } else {
+                        36.0
+                    }
                     + tab,
             ),
             Scene::ExpAgents => (

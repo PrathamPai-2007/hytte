@@ -54,6 +54,7 @@ const WM_UI: u32 = 0x8003;
 const WM_FG: u32 = 0x8004;
 const WM_DRAG_ARM: u32 = 0x8005;
 const WM_DRAG_END: u32 = 0x8006;
+const WM_UPDATE_READY: u32 = 0x8007;
 const HOTKEY_ID: i32 = 1;
 const MONITOR_HOTKEY_ID: i32 = 2;
 const NOTE_HOTKEY_ID: i32 = 3;
@@ -260,6 +261,18 @@ fn break_minutes(c: &Config) -> [u32; 3] {
     [c.breaks.eyes_min, c.breaks.stretch_min, c.breaks.water_min]
 }
 
+pub(super) fn choose_backup(export: Option<bool>) {
+    if let Some(shared) = SHARED.get() {
+        push_event(shared, UiEvent::BackupChooser(export));
+    }
+}
+
+pub(super) fn replay_welcome() {
+    if let Some(shared) = SHARED.get() {
+        push_event(shared, UiEvent::ReplayWelcome);
+    }
+}
+
 fn push_event(sh: &Shared, e: UiEvent) {
     sh.pending.lock().unwrap().push(e);
     post(WM_UI);
@@ -407,13 +420,13 @@ struct Ui {
     last_snip: u64,
     /// Idle-pill dimming as drawn (1 = full), easing towards `[general] idle_opacity`.
     dim: crate::animation::Spring,
-    /// Clipboard sequence number when that screenshot was copied.
-    snip_seq: u32,
     /// Screenshots on the shelf and when they arrived (they leave after
     /// `[shelf] screenshot_secs`).
     shots: Vec<(std::path::PathBuf, Instant)>,
-    /// The newest screenshot, waiting for a Ctrl+V (`[shelf] delete_after_paste`).
-    paste: Option<Paste>,
+    shelf_save_failed: bool,
+    shelf_load_failed: bool,
+    notes_save_failed: bool,
+    shelf_undo: Vec<(crate::shelf::ShelfItem, std::path::PathBuf)>,
     /// Keep-awake is held (SetThreadExecutionState).
     awake_on: bool,
     /// Dragging on the volume bar or the media timeline: which, and its left and right
@@ -435,60 +448,6 @@ fn input_idle() -> Duration {
     }
     Duration::from_millis(unsafe { GetTickCount() }.wrapping_sub(li.dwTime) as u64)
 }
-
-/// A screenshot that is deleted once it has been pasted: where it is, when to stop
-/// waiting for a paste, whether Ctrl+V was already down, and when a paste is due.
-struct Paste {
-    path: std::path::PathBuf,
-    until: Instant,
-    key_down: bool,
-    due: Option<Instant>,
-}
-
-/// What the next look at a screenshot waiting for its paste decides.
-#[derive(Debug, PartialEq)]
-enum PasteStep {
-    /// Keep waiting.
-    Wait,
-    /// Stop waiting: it can't be pasted any more (something else was copied) or took too long.
-    Drop,
-    /// It was pasted and the target has had its moment: delete the screenshot.
-    Delete,
-}
-
-/// One look at a screenshot waiting for a Ctrl+V. `clip_changed`: something else was copied
-/// since the screenshot. `down`: Ctrl+V is held now (`None` while a game is running and the
-/// keys aren't polled). A paste is a press, not a held key: a Ctrl+V already down when
-/// the screenshot arrived doesn't count until it has been let go and pressed again.
-fn paste_step(p: &mut Paste, now: Instant, clip_changed: bool, down: Option<bool>) -> PasteStep {
-    if now >= p.until {
-        return PasteStep::Drop;
-    }
-    if let Some(due) = p.due {
-        // Pasted: give the target a moment to take the image, then delete.
-        return if now >= due {
-            PasteStep::Delete
-        } else {
-            PasteStep::Wait
-        };
-    }
-    if clip_changed {
-        return PasteStep::Drop;
-    }
-    if let Some(down) = down {
-        if down && !p.key_down {
-            p.due = Some(now + PASTE_GRACE);
-        }
-        p.key_down = down;
-    }
-    PasteStep::Wait
-}
-
-/// How long a screenshot waits to be pasted before it is left alone.
-const PASTE_WINDOW: Duration = Duration::from_secs(600);
-
-/// How long after a paste the screenshot is deleted (the target app must read the image first).
-const PASTE_GRACE: Duration = Duration::from_secs(2);
 
 #[cfg(test)]
 mod pace_tests {
@@ -519,79 +478,6 @@ mod pace_tests {
         assert_eq!(rates(0.0), (1, 2), "unknown: as 60 Hz");
         assert_eq!(stride(30.0, AMBIENT_OPEN_HZ), 1, "never less than a vblank");
     }
-}
-
-#[cfg(test)]
-mod paste_tests {
-    use super::*;
-
-    fn waiting(now: Instant, key_down: bool) -> Paste {
-        Paste {
-            path: "shot.png".into(),
-            until: now + PASTE_WINDOW,
-            key_down,
-            due: None,
-        }
-    }
-
-    #[test]
-    fn a_paste_deletes_the_screenshot_after_a_short_wait() {
-        let t0 = Instant::now();
-        let mut p = waiting(t0, false);
-        // Nothing pressed: keep waiting.
-        assert_eq!(paste_step(&mut p, t0, false, Some(false)), PasteStep::Wait);
-        // Ctrl+V pressed: not deleted yet (the target app is still reading the image)...
-        let t1 = t0 + Duration::from_millis(500);
-        assert_eq!(paste_step(&mut p, t1, false, Some(true)), PasteStep::Wait);
-        assert!(p.due.is_some());
-        // ...held on, or released, it is deleted after the grace and not before.
-        let almost = t1 + PASTE_GRACE - Duration::from_millis(1);
-        assert_eq!(
-            paste_step(&mut p, almost, false, Some(false)),
-            PasteStep::Wait
-        );
-        assert_eq!(
-            paste_step(&mut p, t1 + PASTE_GRACE, false, Some(false)),
-            PasteStep::Delete
-        );
-    }
-
-    #[test]
-    fn a_paste_after_something_else_was_copied_does_not_count() {
-        let t0 = Instant::now();
-        let mut p = waiting(t0, false);
-        assert_eq!(paste_step(&mut p, t0, true, Some(true)), PasteStep::Drop);
-        assert!(p.due.is_none());
-    }
-
-    #[test]
-    fn an_already_pressed_ctrl_v_is_not_a_paste_until_it_is_pressed_again() {
-        let t0 = Instant::now();
-        let mut p = waiting(t0, true); // Ctrl+V was down when the screenshot arrived
-        assert_eq!(paste_step(&mut p, t0, false, Some(true)), PasteStep::Wait);
-        assert!(p.due.is_none());
-        assert_eq!(paste_step(&mut p, t0, false, Some(false)), PasteStep::Wait);
-        assert_eq!(paste_step(&mut p, t0, false, Some(true)), PasteStep::Wait);
-        assert!(p.due.is_some());
-    }
-
-    #[test]
-    fn nothing_is_polled_in_a_game_and_a_forgotten_screenshot_is_let_go() {
-        let t0 = Instant::now();
-        let mut p = waiting(t0, false);
-        assert_eq!(paste_step(&mut p, t0, false, None), PasteStep::Wait);
-        assert!(p.due.is_none());
-        assert_eq!(
-            paste_step(&mut p, t0 + PASTE_WINDOW, false, Some(false)),
-            PasteStep::Drop
-        );
-    }
-}
-
-/// Ctrl and V are both held right now.
-fn ctrl_v_down() -> bool {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
-    unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 && GetAsyncKeyState(0x56) < 0 }
 }
 
 thread_local! {
@@ -691,9 +577,21 @@ pub fn run_windows(
         let mut anim = Anim::new(120.0, 24.0);
         anim.reduce = reduce_motion();
         let mut ui = Ui {
-            cfg,
             brightness: Default::default(),
-            model: Model::default(),
+            model: {
+                let mut model = Model::default();
+                if cfg.panes.inbox_history {
+                    model.inbox.load_history(
+                        cfg.panes.inbox_keep_errors,
+                        Instant::now(),
+                        crate::timer::now_ms(),
+                    );
+                } else {
+                    model.inbox.dirty = true;
+                }
+                model
+            },
+            cfg,
             anim,
             rend,
             shared: shared.clone(),
@@ -767,9 +665,11 @@ pub fn run_windows(
             dnd_tried: false,
             last_snip: 0,
             dim: crate::animation::Spring::unit(1.0, crate::animation::motion::DIM),
-            snip_seq: 0,
             shots: Vec::new(),
-            paste: None,
+            shelf_save_failed: false,
+            shelf_load_failed: false,
+            notes_save_failed: false,
+            shelf_undo: Vec::new(),
             awake_on: false,
             scrub: None,
         };
@@ -807,9 +707,18 @@ pub fn run_windows(
                 .ok()
                 .and_then(|s| Panel::from_name(&s));
         }
+        ui.model.notifications = Some(ui.cfg.notifications.clone());
+        ui.model.focus_presets.clone_from(&ui.cfg.timer.presets);
         ui.model.rounds = ui.cfg.timer.rounds;
         if ui.cfg.shelf.persist {
-            ui.model.shelf = crate::shelf::load();
+            match crate::shelf::load(true) {
+                Ok(items) => ui.model.shelf = items,
+                Err(err) => {
+                    ui.shelf_load_failed = true;
+                    crate::logging::line(&format!("could not open Shelf: {err}"));
+                    ui.save_warning("Shelf could not be opened", ChipAction::RetryShelf);
+                }
+            }
         }
         ui.model.timer_min = 25;
         ui.model.timer = crate::timer::load();
@@ -897,6 +806,9 @@ pub fn run_windows(
             }
         });
 
+        if crate::update::starting_update() {
+            post(WM_UPDATE_READY);
+        }
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);

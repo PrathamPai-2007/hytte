@@ -2,7 +2,7 @@
 
 use super::*;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 const VERSION: u8 = 1;
@@ -31,6 +31,7 @@ pub enum Shortcut {
 pub struct ProjectStore {
     version: u8,
     pub pins: BTreeMap<String, Vec<Attachment>>,
+    unpinned: BTreeSet<String>,
     pub shortcuts: Vec<Shortcut>,
     #[serde(skip)]
     pub read_only: bool,
@@ -41,6 +42,7 @@ impl Default for ProjectStore {
         Self {
             version: VERSION,
             pins: BTreeMap::new(),
+            unpinned: BTreeSet::new(),
             shortcuts: vec![Shortcut::Mic, Shortcut::Timer, Shortcut::Inbox],
             read_only: false,
         }
@@ -64,6 +66,7 @@ impl ProjectStore {
                         while store.pins.len() > MAX_PROJECTS {
                             store.pins.pop_last();
                         }
+                        store.unpinned.retain(|key| store.pins.contains_key(key));
                         let mut seen = Vec::new();
                         store.shortcuts.retain(|key| {
                             if seen.contains(key) {
@@ -96,7 +99,10 @@ impl ProjectStore {
     }
 
     pub fn toggle_project(&mut self, key: &str) -> bool {
-        if self.pins.remove(key).is_some() {
+        if self.pins.contains_key(key) {
+            if !self.unpinned.remove(key) {
+                self.unpinned.insert(key.to_owned());
+            }
             return true;
         }
         if self.pins.len() == MAX_PROJECTS {
@@ -106,7 +112,13 @@ impl ProjectStore {
         true
     }
 
+    pub fn remove_project(&mut self, key: &str) -> bool {
+        self.unpinned.remove(key);
+        self.pins.remove(key).is_some()
+    }
+
     pub fn create_project(&mut self, key: &str) -> bool {
+        self.unpinned.remove(key);
         if self.pins.contains_key(key) {
             return true;
         }
@@ -138,6 +150,7 @@ pub struct Project<'a> {
     pub tasks: Vec<&'a TaskView>,
     pub ports: Vec<&'a hytte_proto::ports::PortInfo>,
     pub pin: Option<&'a [Attachment]>,
+    pub pinned: bool,
 }
 
 impl Project<'_> {
@@ -170,6 +183,7 @@ impl Model {
                     tasks: Vec::new(),
                     ports: Vec::new(),
                     pin: Some(items),
+                    pinned: !self.project_store.unpinned.contains(key),
                 },
             );
         }
@@ -182,6 +196,7 @@ impl Model {
                         tasks: Vec::new(),
                         ports: Vec::new(),
                         pin: None,
+                        pinned: false,
                     })
                     .tasks
                     .push(task);
@@ -228,6 +243,25 @@ mod tests {
         assert!(loaded.pins[r"C:\two\app"].is_empty());
         assert!(loaded.toggle_attachment(r"C:\one\app", Attachment::File(55)));
         assert_eq!(loaded.pins[r"C:\one\app"], [Attachment::Note(55)]);
+    }
+
+    #[test]
+    fn unpin_keeps_attachments_on_disk_and_repin_restores_priority() {
+        let mut model = Model::default();
+        let key = r"C:\workpp";
+        assert!(model.project_store.toggle_project(key));
+        assert!(model
+            .project_store
+            .toggle_attachment(key, Attachment::Note(7)));
+        assert!(model.project_store.toggle_project(key));
+        let bytes = serde_json::to_vec(&model.project_store).unwrap();
+        model.project_store = serde_json::from_slice(&bytes).unwrap();
+        assert!(!model.projects()[key].pinned);
+        assert_eq!(model.projects()[key].pin, Some(&[Attachment::Note(7)][..]));
+        assert!(model.project_store.toggle_project(key));
+        assert!(model.projects()[key].pinned);
+        assert!(model.project_store.remove_project(key));
+        assert!(!model.has_projects());
     }
 
     #[test]

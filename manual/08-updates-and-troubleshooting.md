@@ -12,6 +12,8 @@ Only `api.github.com` and `github.com` are contacted, and nothing about you is s
 
 **On version 1.6.0?** It can't update itself any more (it says the release "has no hytte.exe.minisig"): update by hand once, and every later version updates itself again.
 
+In-app updates require a matching release digest and a trusted Windows signature. Hytte keeps the previous executable until the new pill starts. If startup fails, it restores and starts the previous version. When an unsigned release is offered, use the GitHub release page to update manually.
+
 ## Start here
 
 Run this in a new terminal:

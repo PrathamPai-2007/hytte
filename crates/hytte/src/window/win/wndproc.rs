@@ -17,6 +17,10 @@ pub(super) unsafe extern "system" fn wndproc(
             with_ui(|ui| ui.frame(hwnd));
             return LRESULT(0);
         }
+        WM_UPDATE_READY => {
+            crate::update::cleanup_after_start();
+            return LRESULT(0);
+        }
         WM_UI => {
             with_ui(|ui| ui.handle_events(hwnd));
             return LRESULT(0);

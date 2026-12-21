@@ -99,6 +99,10 @@ pub const CHARGE_HOLD: Duration = Duration::from_secs(3);
 /// Events marshalled from worker threads to the UI thread.
 #[derive(Debug, Clone)]
 pub enum UiEvent {
+    BatchDone(crate::drop::DropResult),
+    BackupChooser(Option<bool>),
+    BackupResult(String, bool),
+    ReplayWelcome,
     #[cfg(windows)]
     Brightness(u64, Option<crate::brightness::Reading>),
     Task(TaskUpdate),
@@ -124,6 +128,8 @@ pub enum UiEvent {
     /// A process has been using a lot of CPU or memory.
     Hog(crate::hog::Alert),
     /// A browser download finished: its name and where it landed.
+    DownloadEvent(u64, Box<UiEvent>),
+    DownloadProblem(String),
     DownloadDone {
         name: String,
         path: PathBuf,
@@ -136,6 +142,8 @@ pub enum UiEvent {
     ShelfAdd(crate::drop::DropJob),
     /// Drop items whose file work (copies, snippets) finished on a worker thread.
     ShelfStaged(Vec<ShelfItem>),
+    ShelfWrite(crate::drop::DropJob, crossbeam_channel::Sender<String>),
+    ShelfWriteStaged(Vec<ShelfItem>, crossbeam_channel::Sender<String>),
     /// A Snipping Tool screenshot saved as a PNG: shelved, and tracked for its short stay.
     Screenshot(ShelfItem),
     Thumb(u64, Option<Arc<ArtBitmap>>),
@@ -231,12 +239,15 @@ impl Awake {
 
 #[derive(Default)]
 pub struct Model {
+    pub notifications: Option<crate::config::Notifications>,
+    pub focus_presets: std::collections::BTreeMap<String, u32>,
     pub brightness: Option<u8>,
     pub brightness_loading: bool,
     pub inbox: inbox::Inbox,
     pub browsing: bool,
     pub search_edit: crate::textedit::TextEdit,
     pub search_selected: usize,
+    pub browsed_pane: Option<Panel>,
     pub project_store: ProjectStore,
     pub project_selected: Option<String>,
     pub project_first: usize,
@@ -330,6 +341,8 @@ pub struct Model {
     pub shelf_sel: Option<u64>,
     /// First shelf tile in view when there are more than `SHELF_VISIBLE`.
     pub shelf_off: usize,
+    pub shelf_batch: Option<Vec<u64>>,
+    pub shelf_batch_running: bool,
     pub selected: Option<Panel>,
     pub peek_until: Option<Instant>,
     /// Last time the model was advanced; visibility rules compare against it.

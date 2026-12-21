@@ -8,12 +8,20 @@
 
 Hytte puts a small pill at the top-centre of your screen. It stays quiet until something worth knowing happens: a build finishes, an AI agent needs your answer, music plays, a timer ends, or you drag a file toward the top. Then it opens, shows what matters, and tucks itself away.
 
-It never steals focus, idles at about 0.2 % CPU, and uses under 25 MB of RAM. It is one small program, `hytte.exe`, which is both the pill and the `hytte` command in your terminal.
+It keeps keyboard focus in your current app until you choose to type in the pill. Both the pill and terminal command come in one `hytte.exe`.
 
 <p align="center">
-  <img src="docs/img/task.png" alt="The pill showing two running tasks" width="420"><br>
-  <img src="docs/img/home.png" alt="The quick controls" width="420">
+  <img src="docs/img/home.png" alt="Home with aligned volume and brightness controls" width="420"><br>
+  <img src="docs/img/inbox.png" alt="Inbox with activity filters and Clear all" width="420">
 </p>
+
+## New in v1.12.1
+
+- **Control interruptions.** Route task results, downloads, resource alerts, meetings, and reminders to the pill, Inbox, or mute. Presentation mode keeps ordinary alerts in Inbox.
+- **Work through the Shelf in batches.** Select images to combine into a PDF, resize them, or compress each to a chosen size.
+- **Remember the next thing.** Schedule a to-do reminder and save named focus presets you can start from Search.
+- **Take Hytte with you.** Export and restore settings, notes, to-dos, projects, and optionally Shelf files.
+- **Find and clear activity.** Search across enabled panes and content, and clear one Inbox item or the whole Inbox with undo. The selected pane expands into a named tab; other panes with content stay as icons, while empty panes stay hidden. Volume and brightness share a cleaner layout on Home.
 
 ## What it does
 
@@ -40,12 +48,12 @@ It never steals focus, idles at about 0.2 % CPU, and uses under 25 MB of RAM. It
 You need **Windows 11 (22H2 or newer, 64-bit)**.
 
 1. Download `hytte.exe` from the [latest release](https://github.com/PrathamPai-2007/hytte/releases/latest).
-2. Put it somewhere permanent that you can write to, such as `C:\Tools\Hytte\hytte.exe` (not `Program Files`: Hytte updates itself in place).
+2. Put it somewhere permanent that you can write to, such as `C:\Tools\Hytte\hytte.exe` (Hytte needs write access there for in-app updates).
 3. Run it. The pill appears and a tray icon is added.
    On an ARM PC take `hytte-arm64.exe`. With Scoop: `scoop bucket add hytte https://github.com/PrathamPai-2007/hytte`, then `scoop install hytte`.
 4. Tray icon → **Set up terminal integration** (tracks your commands) and **Connect AI agents** (if you use them).
 
-`hytte.exe` isn't code-signed, so SmartScreen may warn the first time: choose **More info**, then **Run anyway**.
+Unsigned downloads may trigger SmartScreen. Get executables from the official release page. In-app updates require a trusted Windows signature.
 
 <details>
 <summary>Build it yourself instead</summary>
@@ -72,9 +80,10 @@ Point at the pill to open it. Drop a file on it to park it. Right-click it for a
 
 ## Learn more
 
+- **[Hytte home page](https://hytte-windows.vercel.app)**
 - **[The manual](manual/README.md)**: every feature, setting and fix, in plain language.
 - **[Developer docs](docs/README.md)**: how Hytte works inside, and how to change it.
-- **[What's new in 1.9](docs/16-whats-new.md)**
+- **[What's new in v1.12.1](docs/16-whats-new.md#1121)**
 - **[Issues](https://github.com/PrathamPai-2007/hytte/issues)**: something wrong or missing?
 
 ## License

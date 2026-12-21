@@ -307,9 +307,194 @@ pub fn to_pdf(
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BatchOp {
+    Pdf,
+    Resize(u32),
+    Compress(u64),
+}
+
+pub const BATCH_BUTTONS: &[(&str, BatchOp)] = &[
+    ("Combine PDF", BatchOp::Pdf),
+    ("720 px", BatchOp::Resize(720)),
+    ("1080 px", BatchOp::Resize(1080)),
+    ("1920 px", BatchOp::Resize(1920)),
+    ("Under 1 MB", BatchOp::Compress(1)),
+    ("Under 2 MB", BatchOp::Compress(2)),
+    ("Under 5 MB", BatchOp::Compress(5)),
+];
+
+pub fn batch_image(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ["png", "jpg", "jpeg", "webp", "bmp"]
+                .iter()
+                .any(|known| ext.eq_ignore_ascii_case(known))
+        })
+}
+
+fn write_new(dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    for i in 0..10_000 {
+        let name = if i == 0 {
+            format!("{stem}.{ext}")
+        } else {
+            format!("{stem}-{i}.{ext}")
+        };
+        let path = dir.join(name);
+        let mut file = match std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&path)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        };
+        if let Err(error) = file.write_all(bytes) {
+            drop(file);
+            let _ = std::fs::remove_file(&path);
+            return Err(error);
+        }
+        return Ok(path);
+    }
+    Err(std::io::Error::other("No unused output filename"))
+}
+
+pub fn batch(op: BatchOp, paths: &[PathBuf], dir: &Path) -> crate::drop::DropResult {
+    let mut report = format!("Destination: {}\n", dir.display());
+    let mut success = 0;
+    let mut pages = Vec::new();
+    let mut page_bytes = 0usize;
+    for path in paths {
+        let stem = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("image");
+        let result = (|| -> Result<String, String> {
+            match op {
+                BatchOp::Pdf => {
+                    let page = page_for(path)?;
+                    if page_bytes + page.data.len() > 128 * 1024 * 1024 {
+                        return Err("Combined PDF exceeds its image data limit".into());
+                    }
+                    page_bytes += page.data.len();
+                    pages.push(page);
+                    Ok(format!("PDF page {}", pages.len()))
+                }
+                BatchOp::Resize(limit) => {
+                    let image = open(path)?;
+                    let resized = if image.width().max(image.height()) <= limit {
+                        image
+                    } else {
+                        image.resize(limit, limit, FilterType::Triangle)
+                    };
+                    let mut data = std::io::Cursor::new(Vec::new());
+                    resized
+                        .write_to(&mut data, image::ImageFormat::Png)
+                        .map_err(|err| err.to_string())?;
+                    let file = write_new(dir, &format!("{stem}-{limit}px"), "png", data.get_ref())
+                        .map_err(|err| err.to_string())?;
+                    Ok(format!(
+                        "{} × {} → {}",
+                        resized.width(),
+                        resized.height(),
+                        file.display()
+                    ))
+                }
+                BatchOp::Compress(mb) => {
+                    let max = mb * 1024 * 1024;
+                    let before = std::fs::metadata(path)
+                        .map_err(|err| err.to_string())?
+                        .len();
+                    let image = open(path)?;
+                    let (ext, bytes) = if before <= max {
+                        (
+                            path.extension()
+                                .and_then(|ext| ext.to_str())
+                                .unwrap_or("jpg"),
+                            std::fs::read(path).map_err(|err| err.to_string())?,
+                        )
+                    } else {
+                        (
+                            "jpg",
+                            fit_jpeg(flatten(&image), max)
+                                .ok_or("Cannot reach the requested size")?,
+                        )
+                    };
+                    let file = write_new(dir, &format!("{stem}-{mb}mb"), ext, &bytes)
+                        .map_err(|err| err.to_string())?;
+                    Ok(format!(
+                        "{} → {} · {}",
+                        fmt_size(before),
+                        fmt_size(bytes.len() as u64),
+                        file.display()
+                    ))
+                }
+            }
+        })();
+        use std::fmt::Write;
+        match result {
+            Ok(detail) => {
+                success += 1;
+                let _ = writeln!(report, "{} · {detail}", path.display());
+            }
+            Err(error) => {
+                let _ = writeln!(report, "{} · {error}", path.display());
+            }
+        }
+    }
+    let mut open = (success > 0).then(|| dir.to_path_buf());
+    if !pages.is_empty() {
+        use std::fmt::Write;
+        match write_new(dir, "Shelf images", "pdf", &pdf_from_pages(&pages)) {
+            Ok(path) => {
+                let _ = writeln!(report, "Combined PDF: {}", path.display());
+                open = Some(path);
+            }
+            Err(error) => {
+                let _ = writeln!(report, "Could not save PDF: {error}");
+                success = 0;
+                open = None;
+            }
+        }
+    }
+    crate::drop::DropResult {
+        summary: format!("{success} of {} images exported", paths.len()),
+        copy: Some(report),
+        open,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batch_exports_unique_outputs_and_reports_unreadable_inputs() {
+        let dir = std::env::temp_dir().join(format!("hytte-batch-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("source.png");
+        let missing = dir.join("missing.png");
+        DynamicImage::new_rgba8(20, 10).save(&source).unwrap();
+        let result = batch(BatchOp::Resize(10), &[source.clone(), missing], &dir);
+        assert_eq!(result.summary, "1 of 2 images exported");
+        assert!(result.copy.unwrap().contains("missing.png"));
+        let first = dir.join("source-10px.png");
+        assert_eq!(image::image_dimensions(&first).unwrap(), (10, 5));
+        batch(BatchOp::Resize(10), std::slice::from_ref(&source), &dir);
+        assert!(dir.join("source-10px-1.png").exists());
+        let pdf = batch(BatchOp::Pdf, &[source.clone(), first], &dir)
+            .open
+            .unwrap();
+        let data = std::fs::read(pdf).unwrap();
+        assert!(data
+            .windows(b"/Count 2".len())
+            .any(|part| part == b"/Count 2"));
+        assert_eq!(dir.parent(), Some(std::env::temp_dir().as_path()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     /// Deterministic pseudo-noise: incompressible enough to need real work.
     fn noisy(w: u32, h: u32) -> DynamicImage {

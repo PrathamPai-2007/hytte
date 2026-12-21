@@ -260,7 +260,7 @@ Slots shift when a pane is deleted or a pack is approved ahead of another. So th
 
 ## How it looks
 
-- **Tab icon.** Every custom pane uses the same generic apps glyph (a grid), not a code glyph; the label is the pane's name, shown on the current tab. The tab strip squeezes the icons together (down to about 15 px each) when many panes are open, and hovering an icon shows the name.
+- **Tab.** The selected custom pane expands to show its name. Other active panes use a shared apps icon; hovering an icon shows that pane's name. Settings order controls where the pane appears.
 - **Pane size.** 380 px wide; height from the rows, buttons and the footer line.
 - **Footer.** One quiet line: freshness, the schedule, or the problem, and the refresh button for panes with a command.
 

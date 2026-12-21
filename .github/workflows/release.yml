@@ -14,6 +14,8 @@ on:
         default: false
 permissions:
   contents: read
+env:
+  HYTTE_SIGNER_SHA256: ${{ vars.HYTTE_SIGNER_SHA256 }}
 jobs:
   # The ARM64 exe is built and checked on a real ARM runner (it can't run on x64), then handed to
   # the build job, which publishes everything together.
@@ -69,6 +71,14 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: hytte-arm64
+      - name: Sign release executables
+        if: ${{ env.HYTTE_SIGNER_SHA256 != '' }}
+        shell: pwsh
+        env:
+          HYTTE_SIGNING_PFX: ${{ secrets.HYTTE_SIGNING_PFX }}
+          HYTTE_SIGNING_PASSWORD: ${{ secrets.HYTTE_SIGNING_PASSWORD }}
+          HYTTE_SIGNING_TIMESTAMP: ${{ vars.HYTTE_SIGNING_TIMESTAMP }}
+        run: ./scripts/sign-release.ps1 target/release/hytte.exe hytte-arm64.exe
       - name: Package
         shell: pwsh
         run: |

@@ -44,6 +44,16 @@ fn panes_follow_the_users_order_and_moves_are_clamped() {
     // The strip uses the order, for the panes that exist.
     let mut m = Model::bare();
     (m.panes.notes, m.panes.todo) = (true, true);
+    m.jot
+        .add(crate::jot::Kind::Note, "note", true, crate::timer::now_ms());
+    m.jot
+        .add(crate::jot::Kind::Todo, "todo", true, crate::timer::now_ms());
+    m.weather_place = Some(crate::weather::Place {
+        name: "Bergen".into(),
+        region: "Vestland".into(),
+        lat: 60.39,
+        lon: 5.32,
+    });
     m.panes.order = "weather,notes,home".into();
     assert_eq!(
         m.panels(),
@@ -283,13 +293,33 @@ fn noisy_fast_swipe_pages_once() {
 fn notes_todo_and_weather_follow_home_and_can_be_switched_off() {
     let mut m = Model::bare();
     // Notes and To-do are off until you switch them on.
-    assert_eq!(m.panels(), vec![Panel::Home, Panel::Weather]);
+    assert_eq!(m.panels(), vec![Panel::Home]);
     (m.panes.notes, m.panes.todo) = (true, true);
+    assert_eq!(m.panels(), vec![Panel::Home], "empty panes stay hidden");
+    assert!(!m.tabs());
+    m.weather_place = Some(crate::weather::Place {
+        name: "Bergen".into(),
+        region: "Vestland".into(),
+        lat: 60.39,
+        lon: 5.32,
+    });
+    m.jot.add(
+        crate::jot::Kind::Note,
+        "first note",
+        true,
+        crate::timer::now_ms(),
+    );
+    m.jot.add(
+        crate::jot::Kind::Todo,
+        "first todo",
+        true,
+        crate::timer::now_ms(),
+    );
     assert_eq!(
         m.panels(),
         vec![Panel::Home, Panel::Notes, Panel::Todo, Panel::Weather]
     );
-    assert!(m.tabs(), "the strip shows even with nothing else going on");
+    assert!(m.tabs(), "panes with content join the strip");
     m.panes.todo = false;
     m.selected = Some(Panel::Todo);
     assert_eq!(m.panel(), Panel::Home, "a hidden pane can't stay selected");
@@ -304,7 +334,7 @@ fn notes_todo_and_weather_follow_home_and_can_be_switched_off() {
         m.jot
             .add(crate::jot::Kind::Note, &format!("n{i}"), true, now);
     }
-    assert_eq!(m.size(Scene::ExpNotes).1, empty + 60.0);
+    assert_eq!(m.size(Scene::ExpNotes).1, empty + 90.0);
     for i in 3..9 {
         m.jot
             .add(crate::jot::Kind::Note, &format!("n{i}"), true, now);
@@ -392,7 +422,7 @@ fn panels_and_selection() {
     // (a running timer adds its own pane)
     let mut m = no_extra_panes();
     assert_eq!(m.panels(), vec![Panel::Home]);
-    assert!(!m.tabs());
+    assert!(!m.tabs()); // empty optional panes stay out of the strip
     m.ports = vec![PortInfo {
         port: 3000,
         pid: 9,

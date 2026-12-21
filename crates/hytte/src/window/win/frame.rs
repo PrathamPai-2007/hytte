@@ -1,6 +1,7 @@
 //! Frames: relayout after a change, drawing, rebuilding the GPU renderer, hits.
 
 use super::*;
+use crate::ui_state::Tone;
 
 impl Ui {
     pub(super) fn after_model_change(&mut self, hwnd: HWND) {
@@ -46,6 +47,28 @@ impl Ui {
             },
         }
         self.model.set_idle(input_idle(), now);
+        use crate::config::Delivery;
+        let reminders = self.model.jot.take_reminders(wall);
+        self.model.jot_dirty |= !reminders.is_empty();
+        let route = self
+            .cfg
+            .notifications
+            .route(self.cfg.notifications.reminders, self.model.holding());
+        for (id, text) in reminders.into_iter().filter(|_| route != Delivery::Mute) {
+            let text: String = text.chars().take(160).collect();
+            self.model.inbox.record(crate::ui_state::Outcome::new(
+                crate::ui_state::OutcomeKey::Reminder(id),
+                text.clone(),
+                "To-do reminder",
+                Tone::Info,
+                now,
+            ));
+            if route == Delivery::Interrupt {
+                let mut chip = Chip::new(format!("To-do reminder\n{text}"), now);
+                chip.prio = crate::ui_state::Prio::Alert;
+                self.model.push_chip(chip, now);
+            }
+        }
         let mut next = self.model.expire(now);
         self.focus_dnd();
         // Break reminders: only when nothing is in the way; a due one waits for the way to clear.
@@ -82,8 +105,49 @@ impl Ui {
             }
         }
         if self.model.jot_dirty {
-            self.model.jot_dirty = false;
-            self.model.jot.save(&crate::jot::path());
+            self.save_notes();
+        }
+        // A calendar heads-up that has come due becomes a card (never over another one).
+        // Switched off in settings: a due heads-up is dropped, not saved for later.
+        let calendar = self.cfg.calendar.enabled;
+        if let Some(ev) = self.model.calendar_due(now).filter(|_| calendar) {
+            let route = self
+                .cfg
+                .notifications
+                .route(self.cfg.notifications.meetings, self.model.holding());
+            let text =
+                crate::calendar::summary(&ev.subject, ev.start_ms, crate::timer::now_ms() as i64);
+            if route != Delivery::Mute {
+                self.model.inbox.record(crate::ui_state::Outcome::new(
+                    crate::ui_state::OutcomeKey::Meeting(ev.start_ms),
+                    text.clone(),
+                    "Meeting reminder",
+                    Tone::Info,
+                    now,
+                ));
+            }
+            let mut c = Chip::new(text, now);
+            c.prio = crate::ui_state::Prio::Alert;
+            c.key = Some("calendar".into());
+            c.tone = crate::ui_state::Tone::Info;
+            c.hold = Duration::from_secs(60);
+            if let Some(url) = ev.url {
+                c.extra = vec![("Join".into(), ChipAction::OpenUrl(url))];
+            }
+            if route == Delivery::Interrupt {
+                self.model.push_chip(c, now);
+            }
+        }
+        let inbox_deadline = self.model.inbox.expire(now, wall);
+        if self.model.inbox.dirty {
+            if let Err(err) = self.model.inbox.save_history(
+                self.cfg.panes.inbox_history,
+                self.cfg.panes.inbox_keep_errors,
+            ) {
+                self.model.inbox.dirty = false;
+                crate::logging::line(&format!("Inbox history: {err}"));
+                self.save_warning("Could not save Inbox history", ChipAction::RetryInbox);
+            }
         }
         if self.model.chip.is_none() && !self.asks.is_empty() {
             // The front ask timed out (its agent asked in the terminal): show the next one.
@@ -117,6 +181,9 @@ impl Ui {
             self.show_welcome(now);
             next = self.model.expire(now);
         }
+        if let Some(deadline) = inbox_deadline {
+            next = Some(next.map_or(deadline, |n| n.min(deadline)));
+        }
         // A card that expired or was dismissed answers its waiting script with a hang-up.
         let model = &self.model;
         self.card_waits.retain(|(id, _)| model.has_card(id));
@@ -143,22 +210,6 @@ impl Ui {
                 ES_CONTINUOUS
             };
             unsafe { SetThreadExecutionState(flags) };
-        }
-        // A calendar heads-up that has come due becomes a card (never over another one).
-        // Switched off in settings: a due heads-up is dropped, not saved for later.
-        let calendar = self.cfg.calendar.enabled;
-        if let Some(ev) = self.model.calendar_due(now).filter(|_| calendar) {
-            let text =
-                crate::calendar::summary(&ev.subject, ev.start_ms, crate::timer::now_ms() as i64);
-            let mut c = Chip::new(text, now);
-            c.prio = crate::ui_state::Prio::Alert;
-            c.key = Some("calendar".into());
-            c.tone = crate::ui_state::Tone::Info;
-            c.hold = Duration::from_secs(60);
-            if let Some(url) = ev.url {
-                c.extra = vec![("Join".into(), ChipAction::OpenUrl(url))];
-            }
-            self.model.push_chip(c, now);
         }
         self.request_thumbs();
         self.layout();

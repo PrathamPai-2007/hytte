@@ -104,7 +104,7 @@ The switches are `media`, `shelf`, `tasks`, `agents`, `timer`, `power`, `notes`,
 **Which rows show where** (`Model::visible`): a task is visible only where its pane is on. An agent task (`source = "agent"`) shows when `[panes] agents` **or** `[panes] tasks` is on (in the Agents pane, or in Tasks when Agents is off); a `run` or `shell` task needs `[panes] tasks`; downloads and other sources always (they have their own switch). With Terminal tasks and Coding agents both off, an agent shows nowhere: not in a pane, the compact pill or its count (this was a bug before 1.9.3). `rows()` (Tasks) leaves out the rows `in_agents` claims, `visible_count()` counts every visible row.
 
 - `panel()` is the selected panel if it still exists, else what the collapsed pill shows (Tasks if a task is visible, Media if music plays), else Home, else the first panel left when those are switched off. Attention wins: a task that needs input or finishes `peek`s its pane, which selects it.
-- `tabs()` is true with more than one panel (the tab strip is drawn only then). `step_panel(dir)` moves with wrap-around (sideways scroll, arrows).
+- `tabs()` is true with more than one panel. The selected panel expands into a named tab and its neighbours stay as icons; hovering an icon reveals its name. `step_panel(dir)` moves with wrap-around (sideways scroll, mouse wheel).
 
 ## Choosing the scene
 

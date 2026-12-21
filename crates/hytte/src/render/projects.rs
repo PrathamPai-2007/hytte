@@ -51,11 +51,7 @@ impl Renderer {
                         Action::ProjectPick(true),
                     );
                 }
-                let label = if p.pin.is_some() {
-                    "Unpin"
-                } else {
-                    "Pin project"
-                };
+                let label = if p.pinned { "Unpin" } else { "Pin project" };
                 self.button(
                     label,
                     w - 221.0,
@@ -64,6 +60,17 @@ impl Renderer {
                     24.0,
                     self.fg(),
                     Action::ProjectPin(p.key.into()),
+                );
+            }
+            if p.pin.is_some() && !m.project_picking {
+                self.button(
+                    "Remove…",
+                    w - 299.0,
+                    12.0,
+                    72.0,
+                    24.0,
+                    self.fg(),
+                    Action::ProjectRemove(p.key.into()),
                 );
             }
             project_rows(m, p)
@@ -80,9 +87,8 @@ impl Renderer {
             );
             let mut ordered: Vec<_> = projects.values().collect();
             ordered.sort_by(|a, b| {
-                b.pin
-                    .is_some()
-                    .cmp(&a.pin.is_some())
+                b.pinned
+                    .cmp(&a.pinned)
                     .then_with(|| {
                         (b.tasks.len() + b.ports.len()).cmp(&(a.tasks.len() + a.ports.len()))
                     })

@@ -315,13 +315,19 @@ fn landing_frames() {
     chip(
         &mut r,
         "update",
-        "Hytte 1.9.2 is available
-Move the pill, agents that ask you, WSL.",
+        concat!(
+            "Hytte ",
+            env!("CARGO_PKG_VERSION"),
+            " is available\nNotification rules, batch Shelf tools and backups."
+        ),
         Tone::Info,
         Prio::Update,
         vec![
             ("Update", ChipAction::InstallUpdate),
-            ("Later", ChipAction::UpdateLater("v1.9.2".into())),
+            (
+                "Later",
+                ChipAction::UpdateLater(concat!("v", env!("CARGO_PKG_VERSION")).into()),
+            ),
         ],
     );
     chip(
@@ -653,6 +659,7 @@ fn settings_window_snapshots() {
             r.toggle_more("Look and feel");
         }
         let view = SettingsView {
+            unsaved: false,
             mouse,
             pressed: false,
             light,
@@ -684,6 +691,7 @@ fn settings_window_snapshots() {
     custom.general.quiet_hours = "22:30-06:00".into();
     let mut r = Renderer::offscreen_sized(w, h, sc).unwrap();
     let view = SettingsView {
+        unsaved: false,
         mouse: None,
         pressed: false,
         light: false,
@@ -715,6 +723,7 @@ fn settings_window_snapshots() {
     own.general.glow = true;
     let mut r = Renderer::offscreen_sized(w, h, sc).unwrap();
     let view = SettingsView {
+        unsaved: false,
         scroll: 0.0,
         toast: None,
         ..view
@@ -736,6 +745,7 @@ fn settings_window_snapshots() {
     crate::config::HOTKEYS_TAKEN.store(1, std::sync::atomic::Ordering::Relaxed);
     let mut r = Renderer::offscreen_sized(w, h, sc).unwrap();
     let view = SettingsView {
+        unsaved: false,
         query: "hotkey",
         packs: None,
         capture: Some("general.monitor_hotkey"),
@@ -768,6 +778,7 @@ fn settings_window_snapshots() {
     for (name, query, mouse, dt) in scenes {
         let mut r = Renderer::offscreen_sized(w, h, sc).unwrap();
         let view = SettingsView {
+            unsaved: false,
             mouse: Some(mouse),
             pressed: false,
             light: false,
@@ -1991,6 +2002,7 @@ fn script_snapshots() {
     cfg.panes.set_script(1, false);
     let mut r = Renderer::offscreen_sized(1720, 900, 2.0).unwrap();
     let view = SettingsView {
+        unsaved: false,
         mouse: None,
         pressed: false,
         light: false,

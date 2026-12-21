@@ -78,6 +78,10 @@ Set **Open Notes** in [Settings → Hotkeys](07-settings.md#hotkeys) (for exampl
 
 The same field adds a to-do. Click the box to tick it: it moves to the bottom and leaves after 24 hours. Click the text to change it; point at a row to delete it.
 
+Use the bell on an unfinished to-do to set a reminder for **15 min**, **1 hour**, or **1 day**. Use **Off** to cancel. Hytte remembers reminders after a restart and delivers overdue reminders the next time it is running. Completing a to-do cancels its reminder.
+
+To save a named focus preset, open Search and enter `save focus 25 Writing`. Search for **Writing** to start it. Use `remove focus Writing` to remove it. Presets can run for 1 to 180 minutes.
+
 ## Weather
 
 <img src="../docs/img/weather.png" alt="The Weather pane" width="300"> <img src="../docs/img/weather-ask.png" alt="Choosing a place" width="300">

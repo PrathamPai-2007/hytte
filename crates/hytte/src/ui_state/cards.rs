@@ -5,6 +5,13 @@ use super::*;
 /// What an extra chip button does when clicked.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChipAction {
+    RetryNotes,
+    RetryShelf,
+    RetryInbox,
+    UndoShelf(u64),
+    WelcomeHotkeys,
+    SetReminder(u64, Option<u32>),
+    BatchDetails,
     /// Open a link (a meeting, a page).
     OpenUrl(String),
     /// Put a file on the shelf.
@@ -33,7 +40,7 @@ pub enum ChipAction {
 }
 
 /// The look of a chip's icon.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Tone {
     /// A finished job: purple tick.
     #[default]

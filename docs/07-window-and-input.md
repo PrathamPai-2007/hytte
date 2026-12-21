@@ -157,7 +157,7 @@ The hotkey enters **keyboard mode** (`Ui::toggle_keyboard`): the pill remembers 
 | Key | Does |
 |---|---|
 | Left / Right | Previous / next panel, with the paging slide. |
-| 1 to 9 | Straight to that panel along the tab strip. |
+| 1 to 9 | Straight to one of the first nine active panes, in strip order. |
 | Digits, Backspace (timer card) | Type minutes (`timer::typed`): a digit within 1.5 s of the last extends the number ("2","5" is 25), else starts a new one; 1–180. |
 | Tab / Shift+Tab | Moves an accent-coloured **focus ring** over clickable regions in draw order. |
 | Enter / Space | Runs the focused region's action. |

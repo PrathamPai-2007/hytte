@@ -134,34 +134,67 @@ pub fn spawn_watcher(
     ui_tx: crossbeam_channel::Sender<crate::ui_state::UiEvent>,
 ) {
     let _ = TX.set(ui_tx);
-    if cfg.enabled {
-        start(cfg);
-    }
+    reconfigure(cfg);
 }
 
 #[cfg(windows)]
 static TX: std::sync::OnceLock<crossbeam_channel::Sender<crate::ui_state::UiEvent>> =
     std::sync::OnceLock::new();
 
-/// Start watching (once; the settings pane can switch it on later). Switching it off
-/// again only hides what it reports (the UI drops `download` tasks); the thread stays.
 #[cfg(windows)]
-pub fn start(cfg: crate::config::Downloads) {
-    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let Some(ui_tx) = TX.get().cloned() else {
-        return;
-    };
-    if STARTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        return;
-    }
-    std::thread::spawn(move || {
-        crate::proc::eco_thread();
-        win::watch(cfg, ui_tx);
-    });
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(windows)]
+pub fn is_current(generation: u64) -> bool {
+    GENERATION.load(std::sync::atomic::Ordering::Acquire) == generation
 }
 
-#[cfg(not(windows))]
-pub fn start(_cfg: crate::config::Downloads) {}
+#[cfg(windows)]
+pub fn reconfigure(cfg: crate::config::Downloads) {
+    use std::os::windows::io::AsRawHandle;
+    use std::sync::atomic::Ordering;
+    use std::thread::{self, JoinHandle};
+    use std::time::Duration;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::IO::CancelSynchronousIo;
+    static WORKER: std::sync::Mutex<Option<JoinHandle<()>>> = std::sync::Mutex::new(None);
+
+    let Some(ui) = TX.get().cloned() else { return };
+    let mut worker = WORKER.lock().unwrap_or_else(|err| err.into_inner());
+    let generation = GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+    if let Some(old) = worker.take() {
+        old.thread().unpark();
+        thread::spawn(move || {
+            // The old thread may have passed its generation check just before the read.
+            while !old.is_finished() {
+                let _ = unsafe { CancelSynchronousIo(HANDLE(old.as_raw_handle())) };
+                thread::sleep(Duration::from_millis(20));
+            }
+            let _ = old.join();
+        });
+    }
+    if cfg.enabled {
+        *worker = Some(thread::spawn(move || {
+            crate::proc::eco_thread();
+            use crate::ui_state::UiEvent;
+            let send = |event| {
+                if is_current(generation) {
+                    let _ = ui.send(UiEvent::DownloadEvent(generation, Box::new(event)));
+                }
+            };
+            let mut warned = false;
+            while is_current(generation) {
+                if let Err(error) = win::watch(&cfg, generation, &send) {
+                    if !warned && is_current(generation) {
+                        send(UiEvent::DownloadProblem(error));
+                        warned = true;
+                    }
+                    thread::park_timeout(Duration::from_secs(30));
+                }
+            }
+        }));
+    }
+}
 
 #[cfg(not(windows))]
 pub fn spawn_watcher(
@@ -175,7 +208,6 @@ mod win {
     use super::*;
     use crate::tasks::{TaskState, TaskUpdate};
     use crate::ui_state::UiEvent;
-    use crossbeam_channel::Sender;
     use hytte_proto::TaskEvent;
     use std::collections::HashMap;
     use std::path::PathBuf;
@@ -204,10 +236,12 @@ mod win {
         }
     }
 
-    pub fn watch(cfg: crate::config::Downloads, ui_tx: Sender<UiEvent>) {
-        let Some(dir) = downloads_dir(&cfg) else {
-            return;
-        };
+    pub fn watch(
+        cfg: &crate::config::Downloads,
+        generation: u64,
+        send: &impl Fn(UiEvent),
+    ) -> Result<(), String> {
+        let dir = downloads_dir(cfg).ok_or("Windows could not find the Downloads folder")?;
         let wide: Vec<u16> = dir
             .as_os_str()
             .to_string_lossy()
@@ -226,13 +260,14 @@ mod win {
                 None,
             )
         };
-        let Ok(h) = h else { return };
+        let h = h.map_err(|err| format!("{}: {err}", dir.display()))?;
         let mut machine = Machine::default();
         let mut started: HashMap<String, Instant> = HashMap::new();
         let mut sent: HashMap<String, Instant> = HashMap::new();
         // u64 backing keeps the records aligned for the u32 fields.
         let mut buf = vec![0u64; 8192];
-        loop {
+        let mut result = Ok(());
+        while is_current(generation) {
             let mut got = 0u32;
             // SAFETY: the buffer outlives the call and its byte length is passed.
             let ok = unsafe {
@@ -247,7 +282,8 @@ mod win {
                     None,
                 )
             };
-            if ok.is_err() {
+            if let Err(error) = ok {
+                result = Err(format!("{}: {error}", dir.display()));
                 break;
             }
             if got == 0 {
@@ -269,7 +305,7 @@ mod win {
                             sent.insert(id.clone(), now);
                             let size = std::fs::metadata(dir.join(&file)).map_or(0, |m| m.len());
                             let label = format!("{} · {}", id, human(size));
-                            let _ = ui_tx.send(UiEvent::Task(TaskUpdate::Upsert(state(
+                            send(UiEvent::Task(TaskUpdate::Upsert(state(
                                 &id,
                                 label,
                                 TaskEvent::Start,
@@ -283,18 +319,18 @@ mod win {
                             sent.remove(&id);
                             let path = dir.join(&name);
                             let size = std::fs::metadata(&path).map_or(0, |m| m.len());
-                            let _ = ui_tx.send(UiEvent::Task(TaskUpdate::Upsert(state(
+                            send(UiEvent::Task(TaskUpdate::Upsert(state(
                                 &id,
                                 format!("{name} · {}", human(size)),
                                 TaskEvent::Done,
                                 Some(ms),
                             ))));
-                            let _ = ui_tx.send(UiEvent::DownloadDone { name, path });
+                            send(UiEvent::DownloadDone { name, path });
                         }
                         Out::Gone { id } => {
                             started.remove(&id);
                             sent.remove(&id);
-                            let _ = ui_tx.send(UiEvent::TaskGone(id));
+                            send(UiEvent::TaskGone(id));
                         }
                     }
                 }
@@ -304,6 +340,7 @@ mod win {
         unsafe {
             let _ = CloseHandle(h);
         }
+        result
     }
 
     fn state(id: &str, label: String, event: TaskEvent, duration_ms: Option<u64>) -> TaskState {

@@ -31,6 +31,8 @@ pub struct Jot {
     /// When a to-do was ticked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub done_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remind_ms: Option<u64>,
 }
 
 impl Jot {
@@ -61,6 +63,7 @@ pub fn left_text(end: u64, now: u64) -> String {
 
 #[derive(Debug, Default)]
 pub struct Store {
+    read_only: bool,
     pub items: Vec<Jot>,
     next: u64,
 }
@@ -71,8 +74,30 @@ struct File {
     items: Vec<Jot>,
 }
 
+pub fn validate_backup(value: &serde_json::Value) -> bool {
+    serde_json::from_value::<File>(value.clone()).is_ok_and(|file| {
+        file.next < u64::MAX
+            && file.items.len() <= MAX_ITEMS
+            && file.items.iter().all(|item| {
+                item.id < u64::MAX
+                    && item.text.chars().count() <= MAX_CHARS
+                    && item.done_ms.is_none_or(|time| time <= u64::MAX - LIFE_MS)
+            })
+    })
+}
+
 pub fn path() -> PathBuf {
     crate::config::data_dir().join("jot.json")
+}
+
+fn quarantine(path: &Path) -> std::io::Result<()> {
+    let bad = path.with_extension("json.bad");
+    if bad.exists() {
+        return Err(std::io::Error::other(
+            "move the existing jot.json.bad backup first",
+        ));
+    }
+    std::fs::rename(path, bad)
 }
 
 impl Store {
@@ -85,8 +110,10 @@ impl Store {
                 // Unreadable is not empty: a later save must not overwrite what was never loaded.
                 // ponytail: if the file is locked the rename can fail too; a retry loop if it bites.
                 crate::logging::line(&format!("jot.json unreadable ({e}); kept as jot.json.bad"));
-                let _ = std::fs::rename(path, path.with_extension("json.bad"));
-                return Store::default();
+                return Store {
+                    read_only: quarantine(path).is_err(),
+                    ..Store::default()
+                };
             }
         };
         match serde_json::from_str::<File>(&text) {
@@ -99,6 +126,7 @@ impl Store {
                     .unwrap_or(0)
                     .max(f.next);
                 let mut s = Store {
+                    read_only: false,
                     items: f.items,
                     next,
                 };
@@ -107,22 +135,24 @@ impl Store {
             }
             Err(e) => {
                 crate::logging::line(&format!("jot.json is damaged ({e}); kept as jot.json.bad"));
-                let _ = std::fs::rename(path, path.with_extension("json.bad"));
-                Store::default()
+                Store {
+                    read_only: quarantine(path).is_err(),
+                    ..Store::default()
+                }
             }
         }
     }
 
-    pub fn save(&self, path: &Path) {
+    pub fn save(&mut self, path: &Path) -> std::io::Result<()> {
+        if self.read_only && path.exists() {
+            quarantine(path)?;
+        }
+        self.read_only = false;
         let f = File {
             next: self.next,
             items: self.items.clone(),
         };
-        if let Ok(text) = serde_json::to_string(&f) {
-            if let Err(e) = crate::config::write_atomic(path, &text) {
-                crate::logging::line(&format!("couldn't save notes: {e}"));
-            }
-        }
+        crate::config::write_atomic(path, &serde_json::to_string(&f)?)
     }
 
     /// Add an item; `None` when the text is empty or the list is full.
@@ -140,6 +170,7 @@ impl Store {
             made_ms: now,
             expires_ms: (kind == Kind::Note && !keep).then_some(now + LIFE_MS),
             done_ms: None,
+            remind_ms: None,
         });
         Some(id)
     }
@@ -184,7 +215,36 @@ impl Store {
     pub fn toggle(&mut self, id: u64, now: u64) {
         if let Some(j) = self.get_mut(id).filter(|j| j.kind == Kind::Todo) {
             j.done_ms = if j.done_ms.is_some() { None } else { Some(now) };
+            j.remind_ms = None;
         }
+    }
+
+    pub fn set_reminder(&mut self, id: u64, deadline: Option<u64>) -> bool {
+        let Some(item) = self
+            .get_mut(id)
+            .filter(|item| item.kind == Kind::Todo && item.done_ms.is_none())
+        else {
+            return false;
+        };
+        item.remind_ms = deadline;
+        true
+    }
+
+    pub fn take_reminders(&mut self, now: u64) -> Vec<(u64, String)> {
+        self.items
+            .iter_mut()
+            .filter_map(|item| {
+                if item.kind == Kind::Todo
+                    && item.done_ms.is_none()
+                    && item.remind_ms.is_some_and(|deadline| deadline <= now)
+                {
+                    item.remind_ms = None;
+                    Some((item.id, item.text.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect()
     }
 
     /// Drop what is due; true when anything went.
@@ -196,7 +256,11 @@ impl Store {
 
     /// The soonest moment something leaves.
     pub fn next_deadline(&self) -> Option<u64> {
-        self.items.iter().filter_map(Jot::deadline).min()
+        self.items
+            .iter()
+            .flat_map(|item| [item.deadline(), item.remind_ms])
+            .flatten()
+            .min()
     }
 
     /// Notes, newest first.
@@ -233,6 +297,20 @@ mod tests {
         assert_eq!(s.items[0].id, b);
         assert_eq!(s.next_deadline(), None);
         s.keep(a); // already gone: nothing happens
+    }
+
+    #[test]
+    fn reminders_fire_once_and_completion_cancels_them() {
+        let mut store = Store::default();
+        let task = store.add(Kind::Todo, "Send invoice", true, 1).unwrap();
+        assert!(store.set_reminder(task, Some(20)));
+        assert_eq!(store.next_deadline(), Some(20));
+        assert!(store.take_reminders(19).is_empty());
+        assert_eq!(store.take_reminders(20), [(task, "Send invoice".into())]);
+        assert!(store.take_reminders(21).is_empty());
+        assert!(store.set_reminder(task, Some(40)));
+        store.toggle(task, 30);
+        assert!(store.take_reminders(40).is_empty());
     }
 
     #[test]
@@ -297,7 +375,7 @@ mod tests {
         s.add(Kind::Note, "goes", false, 0);
         let t = s.add(Kind::Todo, "ticked", false, 0).unwrap();
         s.toggle(t, 0);
-        s.save(&p);
+        s.save(&p).unwrap();
         let back = Store::load(&p, 25 * H);
         assert_eq!(back.items.len(), 1);
         assert_eq!(back.items[0].text, "stays");

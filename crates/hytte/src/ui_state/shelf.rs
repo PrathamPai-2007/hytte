@@ -84,10 +84,20 @@ impl Model {
     pub fn shelf_tiles_h(&self) -> f64 {
         if self.shelf.is_empty() {
             0.0
+        } else if self.shelf_batch.is_some() {
+            211.0
         } else if self.shelf_sel.is_some() {
             136.0 + 32.0 * (self.shelf_chip_lines() - 1) as f64
         } else {
-            118.0
+            if self
+                .shelf
+                .iter()
+                .any(|item| !item.is_dir && crate::convert::batch_image(&item.path))
+            {
+                126.0
+            } else {
+                118.0
+            }
         }
     }
 
@@ -100,7 +110,12 @@ impl Model {
             return 1;
         };
         let chips = self.chips_of(&it.path);
-        let labels: Vec<&str> = chips.iter().map(|c| c.0).collect();
+        let mut labels: Vec<&str> = chips.iter().map(|c| c.0).collect();
+        labels.push(if it.owned {
+            "Delete shelf copy"
+        } else {
+            "Remove link"
+        });
         crate::transforms::chip_lines(&labels, 380.0 - 8.0).len()
     }
 

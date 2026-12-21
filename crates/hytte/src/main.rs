@@ -13,6 +13,7 @@
 mod agent_guard;
 mod agents;
 mod animation;
+mod backup;
 mod bluetooth;
 mod breaks;
 #[cfg(windows)]
@@ -77,7 +78,23 @@ use crossbeam_channel::unbounded;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if !args.is_empty() {
+    #[cfg(windows)]
+    if let [command, source] = args.as_slice() {
+        if command == "--restore-and-restart" {
+            backup::restore_and_restart(std::path::Path::new(source));
+            return;
+        }
+    }
+    #[cfg(windows)]
+    if args == ["--update-supervise"] {
+        update::supervise();
+        return;
+    }
+    #[cfg(windows)]
+    let update_candidate = args == ["--update-candidate"] && update::prepare_candidate();
+    #[cfg(not(windows))]
+    let update_candidate = false;
+    if !args.is_empty() && !update_candidate {
         cli::run(&args);
         return;
     }
@@ -99,7 +116,6 @@ fn main() {
         logging::line("another instance is running; exiting");
         std::process::exit(0);
     };
-    update::cleanup();
     dnd::recover();
     sleep::recover();
     // Debug builds only: a crash on every start, to see the relaunch limit work.
@@ -123,9 +139,11 @@ fn main() {
         logging::line(p);
     }
     config::ensure_autostart(cfg.general.autostart);
-    config::ensure_start_menu();
+    if hytte_proto::instance_suffix().is_empty() {
+        config::ensure_start_menu();
+    }
     #[cfg(windows)]
-    {
+    if hytte_proto::instance_suffix().is_empty() {
         let add_to_path = cfg.general.add_to_path;
         std::thread::spawn(move || {
             if add_to_path {
@@ -148,6 +166,12 @@ fn main() {
     let (task_tx, task_rx) = unbounded::<tasks::TaskUpdate>();
 
     let (ui_tx, ui_rx) = unbounded::<ui_state::UiEvent>();
+    let status = config::data_dir().join("restore-status.txt");
+    if let Ok(result) = std::fs::read_to_string(&status) {
+        let _ = std::fs::remove_file(&status);
+        let succeeded = !result.starts_with("Restore failed");
+        let _ = ui_tx.send(ui_state::UiEvent::BackupResult(result, succeeded));
+    }
     if let Some(p) = config_problem {
         let _ = ui_tx.send(ui_state::UiEvent::ConfigProblem(p));
     }

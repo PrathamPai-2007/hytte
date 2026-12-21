@@ -18,16 +18,22 @@ pub fn encode(s: &str) -> String {
     out
 }
 
+pub fn system_tool(name: &str) -> PathBuf {
+    std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join("System32")
+        .join(name)
+}
+
 /// GET `url`. `out` = save the body to this file, else return it. `secs` and `max_bytes` bound
 /// the transfer. HTTPS only (including after a redirect) in release builds; debug builds also
 /// take `file://` so an update can be tried against a local fake release.
 pub fn fetch(url: &str, out: Option<&Path>, secs: u32, max_bytes: u64) -> Result<Vec<u8>, String> {
-    let exe = std::env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
-        .join(r"System32\curl.exe");
+    let exe = system_tool("curl.exe");
     let mut cmd = Command::new(exe);
     cmd.args([
+        "-q",
         "-fsSL",
         "--max-time",
         &secs.to_string(),

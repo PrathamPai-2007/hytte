@@ -33,7 +33,11 @@ pub fn init() {
         }
         // The UI thread is `main`: without it there is no pill, so start a fresh one. A worker
         // thread's panic only ends that worker (it is in the log by name).
-        if name == "main" {
+        #[cfg(windows)]
+        let probation = crate::update::starting_update();
+        #[cfg(not(windows))]
+        let probation = false;
+        if name == "main" && !probation {
             relaunch();
         }
     }));

@@ -457,10 +457,23 @@ impl Renderer {
                 bx -= 26.0;
             };
             icon('\u{E74D}', Action::DeleteJot(j.id));
+            if j.kind == Kind::Todo && !done {
+                icon('\u{E7E7}', Action::RemindJot(j.id));
+            }
             if j.kind == Kind::Note && j.expires_ms.is_some() {
                 icon('\u{E718}', Action::KeepJot(j.id));
             }
             icon('\u{E8C8}', Action::CopyText(j.text.clone()));
+        } else if let Some(end) = j.remind_ms.filter(|_| !done) {
+            self.text(
+                &crate::jot::left_text(end, wall),
+                &self.f.small_r,
+                w - 52.0,
+                y,
+                36.0,
+                ROW_H,
+                self.cc(BLUE, 0.95),
+            );
         } else if let Some(end) = j.expires_ms.filter(|_| j.kind == Kind::Note) {
             self.text(
                 &crate::jot::left_text(end, wall),

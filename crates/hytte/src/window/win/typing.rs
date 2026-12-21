@@ -9,7 +9,7 @@ use super::*;
 use crate::ui_state::Field;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME,
-    VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
+    VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
 };
 
 /// Half a caret blink.
@@ -103,14 +103,21 @@ impl Ui {
     pub(super) fn toggle_search(&mut self, hwnd: HWND) {
         if self.model.typing == Some(Field::Search) {
             self.end_keyboard(true);
+            self.after_model_change(hwnd);
         } else {
-            self.search_return = self.model.selected.filter(|&p| p != Panel::Search);
-            self.select_panel(Panel::Search);
-            self.model.search_edit = crate::textedit::TextEdit::new(96);
-            self.model.search_selected = 0;
-            self.hover = true;
-            self.begin_typing(hwnd, Field::Search);
+            self.open_search(hwnd);
         }
+    }
+
+    pub(super) fn open_search(&mut self, hwnd: HWND) {
+        if self.model.panel() != Panel::Search {
+            self.search_return = self.model.selected.filter(|&p| p != Panel::Search);
+        }
+        self.select_panel(Panel::Search);
+        self.model.search_edit = crate::textedit::TextEdit::new(96);
+        self.model.search_selected = 0;
+        self.hover = true;
+        self.begin_typing(hwnd, Field::Search);
         self.after_model_change(hwnd);
     }
 
@@ -123,7 +130,9 @@ impl Ui {
         }
         if matches!(
             action,
-            Action::SelectPanel(_)
+            Action::BrowsePane(_)
+                | Action::SearchShelf(_)
+                | Action::SearchInbox(_)
                 | Action::OpenInbox(_)
                 | Action::OpenTimer
                 | Action::Projects(_)
@@ -201,9 +210,20 @@ impl Ui {
                 self.model
                     .place_move(if VIRTUAL_KEY(vk) == VK_DOWN { 1 } else { -1 });
             }
-            VK_UP | VK_DOWN if f == Field::Search => {
+            VK_TAB if f == Field::Search => {
+                self.model.end_typing();
+                self.kb_focus = None;
+                self.after_model_change(hwnd);
+                return;
+            }
+            VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT if f == Field::Search => {
                 let len = crate::render::search::results(&self.model).len();
-                let step = if VIRTUAL_KEY(vk) == VK_DOWN { 1 } else { -1 };
+                let step = match VIRTUAL_KEY(vk) {
+                    VK_NEXT => crate::render::search::PAGE as isize,
+                    VK_PRIOR => -(crate::render::search::PAGE as isize),
+                    VK_DOWN => 1,
+                    _ => -1,
+                };
                 if len > 0 {
                     self.model.search_selected = (self.model.search_selected as isize + step)
                         .rem_euclid(len as isize)
@@ -257,13 +277,10 @@ impl Ui {
             Field::Place => self.place_enter(hwnd),
             Field::Ask => self.ask_send(),
             Field::Search => {
-                let mut actions = self.hits.iter().filter_map(|hit| match &hit.action {
-                    Action::SearchResult(action) => Some(action.as_ref()),
-                    _ => None,
-                });
-                let fallback = actions.clone().next_back();
-                if let Some(action) = actions.nth(self.model.search_selected).or(fallback) {
-                    self.activate_search(hwnd, action.clone());
+                let rows = crate::render::search::results(&self.model);
+                let index = self.model.search_selected.min(rows.len().saturating_sub(1));
+                if let Some(row) = rows.into_iter().nth(index) {
+                    self.activate_search(hwnd, row.action);
                 }
                 return;
             }

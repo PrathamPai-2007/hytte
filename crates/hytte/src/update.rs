@@ -1,16 +1,9 @@
-//! Self-update from GitHub Releases.
-//!
-//! A background check (60 s after start, then daily; `[general] check_updates`) and the tray's
-//! "Check for updates…" ask GitHub for the latest release. If it is newer, a chip on the pill
-//! offers Update / Later (no window, no focus change); on Update the release's `hytte.exe`
-//! asset is downloaded next to this exe, checked (`--version` must name the release), swapped in by renaming (a running exe can be renamed, not overwritten), started,
-//! and this process quits. The leftover `hytte.exe.old` is removed on the next start. Later
-//! remembers that version (`update-skip`) so the daily check stays quiet.
-//!
-//! Downloads use Windows' own curl.exe (System32, by absolute path), so no HTTP stack is linked,
-//! over HTTPS only. Debug builds (testing) read `HYTTE_UPDATE_API` and accept `file://`.
+//! Self-update from GitHub Releases. Verify the digest and Windows signature before
+//! loading the release, then keep a boot supervisor and the previous executable until
+//! the candidate reaches its Windows message loop.
 
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -57,6 +50,7 @@ pub(crate) fn parse(tag: &str) -> Option<(u32, u32, u32)> {
 struct Release {
     tag: String,
     url: String,
+    digest: Option<String>,
     /// The first line of the release notes ("what changed"), empty when there are none.
     note: String,
 }
@@ -89,13 +83,21 @@ fn release_from_json(body: &[u8], asset_name: &str) -> Result<Release, String> {
             .into_iter()
             .flatten()
             .find(|a| a["name"] == name)
-            .and_then(|a| a["browser_download_url"].as_str())
     };
-    let url = asset(asset_name)
+    let asset = asset(asset_name)
         .ok_or_else(|| format!("release {tag} has no {asset_name} to download"))?;
+    let url = asset["browser_download_url"]
+        .as_str()
+        .ok_or("release asset has no download URL")?;
+    let digest = asset["digest"]
+        .as_str()
+        .and_then(|value| value.strip_prefix("sha256:"))
+        .filter(|value| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_ascii_lowercase);
     Ok(Release {
         tag: tag.into(),
         url: url.into(),
+        digest,
         note: first_note(v["body"].as_str().unwrap_or("")),
     })
 }
@@ -115,94 +117,257 @@ fn latest() -> Result<Release, String> {
     release_from_json(&curl(&api, None)?, ASSET)
 }
 
-/// What `exe --version` prints, e.g. "hytte 2.0.1". A download that hangs is killed after 10 s.
-fn version_of(exe: &Path) -> Option<String> {
-    use std::process::Stdio;
-    let mut cmd = Command::new(exe);
-    cmd.arg("--version")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
+fn verify_digest(path: &Path, expected: &str) -> Result<(), String> {
+    let data = std::fs::read(path).map_err(|err| err.to_string())?;
+    if crate::registry::sha256_hex(&data) != expected {
+        return Err("download does not match the release digest".into());
     }
-    let mut child = cmd.spawn().ok()?;
-    let t0 = std::time::Instant::now();
-    loop {
-        match child.try_wait().ok()? {
-            Some(_) => break,
-            None if t0.elapsed() > Duration::from_secs(10) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-            None => std::thread::sleep(Duration::from_millis(50)),
-        }
-    }
-    let mut out = String::new();
-    std::io::Read::read_to_string(&mut child.stdout.take()?, &mut out).ok()?;
-    Some(out.trim().to_string())
+    Ok(())
 }
 
-/// Downloads and swaps in the new exe; returns the path to start.
-fn install(r: &Release) -> Result<PathBuf, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let dir = exe.parent().ok_or("no install folder")?;
-    let new = dir.join("hytte.exe.new");
-    let old = dir.join("hytte.exe.old");
-    let _ = std::fs::remove_file(&new);
-    if let Err(e) = std::fs::write(&new, b"") {
-        return Err(format!(
-            "can't write to {} ({e}). Download the new version from GitHub and replace hytte.exe by hand.",
-            dir.display()
-        ));
+#[cfg(windows)]
+fn verify_signature(path: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+    let system = crate::net::system_tool("WindowsPowerShell\\v1.0\\powershell.exe");
+    let verify = r#"
+        $ErrorActionPreference = 'Stop'
+        $signature = Get-AuthenticodeSignature -LiteralPath $env:HYTTE_UPDATE_FILE
+        if ($signature.Status -ne 'Valid') { exit 1 }
+        if ($env:HYTTE_UPDATE_SIGNER) {
+            $sha = [System.Security.Cryptography.SHA256]::Create()
+            $actual = [BitConverter]::ToString($sha.ComputeHash($signature.SignerCertificate.RawData)).Replace('-', '')
+            if ($actual -ne $env:HYTTE_UPDATE_SIGNER) { exit 2 }
+        }
+        exit 0
+    "#;
+    let mut child = Command::new(system)
+        .args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            verify,
+        ])
+        .env("HYTTE_UPDATE_FILE", path)
+        .env(
+            "HYTTE_UPDATE_SIGNER",
+            option_env!("HYTTE_SIGNER_SHA256").unwrap_or(""),
+        )
+        .creation_flags(0x0800_0000)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|err| format!("could not verify the Windows signature: {err}"))?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
+        if let Some(status) = child.try_wait().map_err(|err| err.to_string())? {
+            return if status.success() {
+                Ok(())
+            } else {
+                Err("release has no trusted Hytte signature. Download it manually from GitHub Releases".into())
+            };
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
-    if let Err(e) = curl(&r.url, Some(&new)) {
-        let _ = std::fs::remove_file(&new);
-        return Err(e);
-    }
-    // The file must be a working hytte of exactly the advertised version.
-    let want = format!("hytte {}", r.tag.trim_start_matches('v'));
-    let got = version_of(&new).unwrap_or_else(|| "a file that doesn't run".into());
-    if got != want {
-        let _ = std::fs::remove_file(&new);
-        return Err(format!(
-            "the download doesn't look right (expected \"{want}\", got \"{got}\"); nothing was changed"
-        ));
-    }
-    let _ = std::fs::remove_file(&old);
-    std::fs::rename(&exe, &old).map_err(|e| format!("couldn't move the current exe aside: {e}"))?;
-    if let Err(e) = std::fs::rename(&new, &exe) {
-        let _ = std::fs::rename(&old, &exe);
-        return Err(format!("couldn't put the new exe in place: {e}"));
-    }
-    Ok(exe)
+    let _ = child.kill();
+    let _ = child.wait();
+    Err("Windows signature verification timed out".into())
+}
+
+#[cfg(not(windows))]
+fn verify_signature(_path: &Path) -> Result<(), String> {
+    Err("signature verification requires Windows".into())
 }
 
 fn skip_file() -> PathBuf {
     crate::config::config_path().with_file_name("update-skip")
 }
 
-/// Removes the exe an update left behind (it was still running when it was renamed).
-pub fn cleanup() {
-    let Some(old) = std::env::current_exe()
-        .ok()
-        .and_then(|e| e.parent().map(|dir| dir.join("hytte.exe.old")))
+fn install(r: &Release) -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|err| err.to_string())?;
+    let old = exe.with_extension("previous.exe");
+    let stage = exe.with_extension("downloading.exe");
+    let pending = exe.with_extension("update-pending");
+    if old.exists() || pending.exists() {
+        return Err(
+            "a previous update is still pending. Keep the previous executable for recovery".into(),
+        );
+    }
+    let digest = r.digest.as_deref().ok_or("release has no SHA-256 digest")?;
+    let expected_url = format!(
+        "https://github.com/PrathamPai-2007/hytte/releases/download/{}/{ASSET}",
+        r.tag
+    );
+    if r.url != expected_url {
+        return Err("the release asset URL does not match the Hytte repository".into());
+    }
+    // Reserve the staging name before downloading.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&stage)
+        .map_err(|err| format!("could not stage the update in the install folder: {err}"))?;
+    let result = (|| {
+        curl(&r.url, Some(&stage))?;
+        verify_digest(&stage, digest)?;
+        verify_signature(&stage)?;
+        crate::config::write_atomic(&pending, r.tag.trim_start_matches('v'))
+            .map_err(|err| err.to_string())?;
+        std::fs::rename(&exe, &old).map_err(|err| err.to_string())?;
+        if let Err(err) = std::fs::rename(&stage, &exe) {
+            if let Err(restore) = std::fs::rename(&old, &exe) {
+                return Err(format!(
+                    "could not replace Hytte ({err}) or restore {} ({restore})",
+                    old.display()
+                ));
+            }
+            return Err(format!("could not replace Hytte: {err}"));
+        }
+        Ok(exe.clone())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&stage);
+        if !old.exists() {
+            let _ = std::fs::remove_file(&pending);
+        }
+    }
+    result
+}
+
+#[cfg(windows)]
+static STARTING_UPDATE: AtomicBool = AtomicBool::new(false);
+
+#[cfg(windows)]
+pub fn starting_update() -> bool {
+    STARTING_UPDATE.load(Ordering::Acquire)
+}
+
+#[cfg(windows)]
+pub fn prepare_candidate() -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let valid = exe.with_extension("previous.exe").is_file()
+        && std::fs::read_to_string(exe.with_extension("update-pending"))
+            .is_ok_and(|version| version == CURRENT);
+    STARTING_UPDATE.store(valid, Ordering::Release);
+    valid
+}
+
+#[cfg(windows)]
+pub fn mark_ready() {
+    if starting_update() {
+        if let Ok(exe) = std::env::current_exe() {
+            if crate::config::write_atomic(&exe.with_extension("update-ready"), CURRENT).is_ok() {
+                STARTING_UPDATE.store(false, Ordering::Release);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn detached(exe: &Path, arg: &str) -> std::io::Result<std::process::Child> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+    Command::new(exe)
+        .arg(arg)
+        .creation_flags(0x0000_0208)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+}
+
+#[cfg(windows)]
+fn rollback(exe: &Path) -> std::io::Result<()> {
+    let rejected = exe.with_extension("failed.exe");
+    if rejected.exists() {
+        std::fs::remove_file(&rejected)?;
+    }
+    std::fs::rename(exe, &rejected)?;
+    if let Err(err) = std::fs::rename(exe.with_extension("previous.exe"), exe) {
+        let _ = std::fs::rename(rejected, exe);
+        return Err(err);
+    }
+    let _ = std::fs::remove_file(exe.with_extension("update-ready"));
+    let _ = std::fs::remove_file(exe.with_extension("update-pending"));
+    Ok(())
+}
+
+#[cfg(windows)]
+pub fn supervise() {
+    let Ok(previous) = std::env::current_exe() else {
+        return;
+    };
+    let Some(name) = previous
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_suffix(".previous.exe"))
     else {
         return;
     };
-
-    // The old process can still have its executable open when the replacement starts. Windows
-    // then rejects the first delete attempt, so keep trying in the background instead of leaving
-    // hytte.exe.old behind until a later restart.
-    std::thread::spawn(move || {
-        for _ in 0..120 {
-            match std::fs::remove_file(&old) {
-                Ok(()) => return,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
-                Err(_) => std::thread::sleep(Duration::from_millis(250)),
+    let exe = previous.with_file_name(format!("{name}.exe"));
+    let pending = exe.with_extension("update-pending");
+    let ready = exe.with_extension("update-ready");
+    let Ok(version) = std::fs::read_to_string(&pending) else {
+        return;
+    };
+    let _ = std::fs::remove_file(&ready);
+    if let Ok(mut candidate) = detached(&exe, "--update-candidate") {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
+            match candidate.try_wait() {
+                Ok(None) => {}
+                _ => break,
             }
+            if std::fs::read_to_string(&ready).is_ok_and(|value| value == version) {
+                let _ = std::fs::remove_file(&pending);
+                let _ = std::fs::remove_file(&ready);
+                // The supervisor is also running from the previous file. The candidate
+                // cleans it up after this process exits.
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let _ = candidate.kill();
+        let _ = candidate.wait();
+    }
+    match rollback(&exe) {
+        Ok(()) => {
+            skip(&format!("v{version}"));
+            crate::logging::line(&format!(
+                "update {version} did not start; restored the previous version"
+            ));
+            if let Err(err) = crate::spawn_detached(&exe) {
+                crate::logging::line(&format!("could not restart restored Hytte: {err}"));
+            }
+        }
+        Err(err) => crate::logging::line(&format!(
+            "update rollback failed: {err}; previous exe is at {}",
+            previous.display()
+        )),
+    }
+}
+
+#[cfg(windows)]
+pub fn cleanup_after_start() {
+    if !starting_update() {
+        return;
+    }
+    mark_ready();
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let pending = exe.with_extension("update-pending");
+        let previous = exe.with_extension("previous.exe");
+        for _ in 0..120 {
+            if !pending.exists() && std::fs::remove_file(&previous).is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
         }
     });
 }
@@ -238,6 +403,9 @@ fn run_check(manual: bool) {
         }
         return;
     }
+    if !manual && std::fs::read_to_string(skip_file()).is_ok_and(|tag| tag == r.tag) {
+        return;
+    }
     if crate::setup::is_scoop() {
         // Scoop owns the files: say how to update, once per version.
         let shown = r.tag.trim_start_matches('v');
@@ -253,12 +421,25 @@ fn run_check(manual: bool) {
     tell(crate::ui_state::UiEvent::UpdateOffer { tag, note });
 }
 
-/// Debug builds only (`hytte __update`): check, verify and install without the pill, for
-/// testing the whole path against a local fake release. Prints what happened.
+/// Debug builds only: download and verify a published release without swapping executables.
 #[cfg(debug_assertions)]
 pub fn debug_install() {
-    match latest().and_then(|r| install(&r).map(|_| r.tag)) {
-        Ok(tag) => println!("installed {tag}"),
+    match latest().and_then(|release| {
+        let temp = std::env::temp_dir().join(format!("hytte-review-{}.exe", std::process::id()));
+        let result = (|| {
+            let digest = release
+                .digest
+                .as_deref()
+                .ok_or("release has no SHA-256 digest")?;
+            curl(&release.url, Some(&temp))?;
+            verify_digest(&temp, digest)?;
+            verify_signature(&temp)?;
+            Ok::<_, String>(release.tag)
+        })();
+        let _ = std::fs::remove_file(temp);
+        result
+    }) {
+        Ok(tag) => println!("verified {tag}"),
         Err(e) => println!("refused: {e}"),
     }
 }
@@ -279,13 +460,15 @@ pub fn install_pending() {
         notice(format!("Updating to {shown}…"), Tone::Info);
         match install(&r) {
             Ok(exe) => {
-                crate::logging::line(&format!("update: installed {}, restarting", r.tag));
                 #[cfg(windows)]
-                if let Err(e) = crate::spawn_detached(&exe) {
+                if let Err(err) =
+                    detached(&exe.with_extension("previous.exe"), "--update-supervise")
+                {
+                    let recovery = rollback(&exe).err().map_or(String::new(), |error| {
+                        format!(". Restore the previous executable manually ({error})")
+                    });
                     notice(
-                        format!(
-                            "Updated to {shown}, but couldn't restart ({e}). Start Hytte again."
-                        ),
+                        format!("Couldn't start the update supervisor: {err}{recovery}"),
                         Tone::Warn,
                     );
                     return;
@@ -325,6 +508,47 @@ pub fn check_now() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_checksums_are_bound_to_the_selected_asset() {
+        let digest = "Aa".repeat(32);
+        let json = serde_json::json!({
+            "tag_name": "v2.0.1",
+            "assets": [
+                {"name": "hytte.exe", "browser_download_url": "x64", "digest": format!("sha256:{digest}") },
+                {"name": "hytte-arm64.exe", "browser_download_url": "arm64", "digest": "sha256:short" },
+            ]
+        });
+        let data = serde_json::to_vec(&json).unwrap();
+        assert_eq!(
+            release_from_json(&data, "hytte.exe").unwrap().digest,
+            Some(digest.to_lowercase())
+        );
+        assert_eq!(
+            release_from_json(&data, "hytte-arm64.exe").unwrap().digest,
+            None
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rollback_restores_original_and_keeps_the_failed_candidate() {
+        let folder =
+            std::env::temp_dir().join(format!("hytte-rollback-test-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let exe = folder.join("custom.exe");
+        std::fs::write(&exe, b"candidate").unwrap();
+        std::fs::write(exe.with_extension("previous.exe"), b"original").unwrap();
+        std::fs::write(exe.with_extension("update-pending"), b"2.0.1").unwrap();
+        rollback(&exe).unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"original");
+        assert_eq!(
+            std::fs::read(exe.with_extension("failed.exe")).unwrap(),
+            b"candidate"
+        );
+        assert!(!exe.with_extension("update-pending").exists());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 
     #[test]
     fn versions_compare_numerically() {
@@ -387,6 +611,7 @@ mod tests {
             Ok(Release {
                 tag: "v2.1.0".into(),
                 url: "https://x/exe".into(),
+                digest: None,
                 note: String::new(),
             })
         );

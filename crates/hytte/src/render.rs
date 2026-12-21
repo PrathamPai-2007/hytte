@@ -85,18 +85,28 @@ pub enum Action {
     /// Click on a task row: bring its terminal to the front.
     /// (owner pid, task id): focus the terminal window, then its tab when known.
     FocusTerminal(u32, String),
-    SelectPanel(Panel),
     /// Return from the quick Inbox, Projects or Search panel.
     Back,
     OpenInbox(bool),
     InboxPage(i32),
+    InboxFilter(crate::ui_state::InboxFilter),
+    ClearInbox(Option<crate::ui_state::OutcomeKey>),
+    UndoInbox,
+    CopyInboxError(crate::ui_state::OutcomeKey),
     InboxTask(String, InboxTaskAction),
     InboxTerminal(String, Instant),
     InboxFile(PathBuf, bool),
     DropTarget(crate::transforms::Conv),
     OpenSearch,
+    SelectPanel(Panel),
+    BrowsePane(Panel),
+    SearchPage(i32),
+    SearchShelf(u64),
+    SearchInbox(crate::ui_state::OutcomeKey),
+    SearchSettings(String),
     SearchResult(Box<Action>),
     SearchFocus(u32),
+    EditFocusPreset(String, Option<u32>),
     SearchMic(bool),
     SearchPin(crate::ui_state::Shortcut),
     Projects(Option<String>),
@@ -104,6 +114,10 @@ pub enum Action {
     ProjectPage(i32),
     ProjectPick(bool),
     ProjectPin(String),
+    ProjectRemove(String),
+    ReplayWelcome,
+    BackupChoose(Option<bool>),
+    RetrySettings,
     ProjectAttach(String, crate::ui_state::Attachment),
     ProjectOpen(crate::ui_state::Attachment),
     OpenPort(u16),
@@ -114,6 +128,9 @@ pub enum Action {
     /// arms ("Restart?"), second confirms, like Stop.
     RestartPort(u16, u32, String),
     ShelfTile(u64),
+    ShelfBatch,
+    BatchSelect(u64),
+    BatchRun(crate::convert::BatchOp),
     /// Scroll the shelf row by this many tiles.
     ShelfScroll(i32),
     /// Put the clipboard history's clip at this place back on the clipboard.
@@ -199,6 +216,7 @@ pub enum Action {
     ToggleJot(u64),
     /// Edit an existing note or to-do in the field.
     EditJot(u64),
+    RemindJot(u64),
     /// Keep a temporary note for good.
     KeepJot(u64),
     DeleteJot(u64),
@@ -268,6 +286,7 @@ impl PackBrowser {
 pub struct SettingsView<'a> {
     /// Pointer in client logical px.
     pub mouse: Option<(f32, f32)>,
+    pub unsaved: bool,
     pub pressed: bool,
     pub light: bool,
     pub accent: [f32; 3],
@@ -611,7 +630,7 @@ fn volume_glyph(v: f32) -> char {
     }
 }
 
-/// Fluent glyph for a pane's tab.
+/// Fluent glyph for a pane's icon in the strip.
 fn panel_glyph(p: Panel) -> char {
     match p {
         Panel::Shelf => '\u{E7B8}',
@@ -628,7 +647,7 @@ fn panel_glyph(p: Panel) -> char {
         Panel::Inbox => '\u{E715}',
         Panel::Search => '\u{E721}',
         Panel::Projects => '\u{E7B8}',
-        Panel::Script(_) => '\u{E71D}', // apps grid: a custom pane, not a code pane
+        Panel::Script(_) => '\u{E71D}',
     }
 }
 
@@ -1025,6 +1044,8 @@ impl Renderer {
             }
         }
         let q = view.query.trim().to_lowercase();
+        let show_backup = q.is_empty() || "backup export restore data shelf".contains(&q);
+        let show_welcome = q.is_empty() || "replay welcome tour onboarding first run".contains(&q);
         let show_packs = view.packs.is_some_and(|packs| {
             q.is_empty()
                 || "panes pane packs browse store".contains(&q)
@@ -1052,10 +1073,18 @@ impl Renderer {
                     s.groups.retain(|_| *k.next().unwrap_or(&false));
                 }
             }
-            sections.retain(|s| !s.rows.is_empty() || (s.name == "Panes" && show_packs));
+            sections.retain(|s| {
+                !s.rows.is_empty()
+                    || (s.name == "Panes" && show_packs)
+                    || (s.name == "General" && (show_welcome || show_backup))
+            });
         }
         let searching = !q.is_empty();
         let names: Vec<&str> = sections.iter().map(|s| s.name).collect();
+        let nav_bottom = 74.0 + names.len() as f32 * 36.0;
+        // Keep a fixed utility group in the sidebar when there is room. Short settings
+        // windows retain these actions in General so they remain reachable without overlap.
+        let side_tools = side > 0.0 && h - nav_bottom >= 300.0;
         // What each row holds by default, to offer a reset where it differs.
         let defaults: std::collections::HashMap<&str, (f32, Option<Action>)> =
             settings_table(&Config::default())
@@ -1108,6 +1137,17 @@ impl Renderer {
             self.ca.set(1.0);
             self.search_field(view.query, 0.0, y, cw);
             y += 46.0;
+            if view.unsaved {
+                self.window_button(
+                    "Setting could not be saved · Retry",
+                    Action::RetrySettings,
+                    "h:retry",
+                    0.0,
+                    y,
+                    cw.min(275.0),
+                );
+                y += 46.0;
+            }
             if sections.is_empty() {
                 self.text(
                     "No setting matches",
@@ -1144,6 +1184,8 @@ impl Renderer {
                     Row(Row),
                     More(usize, bool, bool),
                     Packs,
+                    ReplayWelcome,
+                    Backup(&'static str, Option<bool>),
                 }
                 let name = sec.name;
                 let open = searching || self.more_open.borrow().contains(&name);
@@ -1168,6 +1210,15 @@ impl Renderer {
                 }
                 if rare > 0 && !searching {
                     items.push(Item::More(rare, open, changed));
+                }
+                if name == "General" && show_backup && !side_tools {
+                    items.push(Item::Head("Backup and restore"));
+                    items.push(Item::Backup("Export backup", Some(false)));
+                    items.push(Item::Backup("Export with Shelf files", Some(true)));
+                    items.push(Item::Backup("Restore backup…", None));
+                }
+                if name == "General" && show_welcome && !side_tools {
+                    items.push(Item::ReplayWelcome);
                 }
                 if name == "Panes" && show_packs {
                     items.push(Item::Head("Pane packs"));
@@ -1203,6 +1254,22 @@ impl Renderer {
                     }
                     let h = height(&item);
                     match item {
+                        Item::Backup(label, mode) => self.window_button(
+                            label,
+                            Action::BackupChoose(mode),
+                            label,
+                            22.0,
+                            ry + 5.0,
+                            196.0,
+                        ),
+                        Item::ReplayWelcome => self.window_button(
+                            "Replay welcome tour",
+                            Action::ReplayWelcome,
+                            "h:replay",
+                            22.0,
+                            ry + 5.0,
+                            182.0,
+                        ),
                         Item::Head(g) => {
                             self.text(
                                 g,
@@ -1350,6 +1417,36 @@ impl Renderer {
                         32.0,
                         self.cc(fg, a),
                     );
+                }
+                if side_tools {
+                    let tools_y = nav_bottom + 12.0;
+                    self.text(
+                        "QUICK ACTIONS",
+                        &self.f.small,
+                        22.0,
+                        tools_y,
+                        side - 44.0,
+                        18.0,
+                        self.cc(acc, 0.82),
+                    );
+                    for (i, (label, action)) in [
+                        ("Export backup", Action::BackupChoose(Some(false))),
+                        ("Export with Shelf files", Action::BackupChoose(Some(true))),
+                        ("Restore backup…", Action::BackupChoose(None)),
+                        ("Replay welcome tour", Action::ReplayWelcome),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        self.window_button(
+                            label,
+                            action,
+                            label,
+                            12.0,
+                            tools_y + 22.0 + i as f32 * 34.0,
+                            side - 24.0,
+                        );
+                    }
                 }
                 self.manual_button(12.0, h - 122.0, side - 24.0);
                 self.open_button(12.0, h - 84.0, side - 24.0);

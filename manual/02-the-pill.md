@@ -10,7 +10,7 @@ The pin in the row of icons keeps it open until you click the pin again. (Remove
 
 ## Panes
 
-The icons along the bottom switch between panes. Only panes with something to show appear. You can switch any pane off and put them in your own order in [Settings](07-settings.md#choosing-and-ordering-panes).
+The selected pane expands into a named tab along the bottom. Other active panes stay as icons; hover an icon to see its name. Use [Settings](07-settings.md#choosing-and-ordering-panes) to choose which panes are enabled and set their order.
 
 | Pane | Shows |
 |---|---|
@@ -24,15 +24,15 @@ The icons along the bottom switch between panes. Only panes with something to sh
 | **Battery** | Battery and power mode, on laptops. |
 | Your own panes | Whatever your scripts show, under the names you give them. See [Custom panes](10-custom-panes.md). |
 
-To switch panes, click an icon, swipe sideways on a touchpad, or turn the mouse wheel over the pill. A sideways swipe on the closed pill peeks at the next pane for three seconds.
+Click a pane icon to switch directly. You can also swipe sideways on a touchpad or turn the mouse wheel over the pill to move through active panes. A sideways swipe on the closed pill peeks at the next pane for three seconds.
 
 Right-clicking the pill opens the timer card.
 
 ## Inbox, Projects and Search
 
-- **Inbox** on Home shows waiting agents, failed and finished tasks, and finished downloads from this session. Use the row buttons to return to the terminal, copy an error, rerun a task, or open or shelve a download when the action is available. The focus recap opens the same view filtered to that session.
-- **Projects** on Home groups tasks and agents with a known working folder and shows dev servers linked to those tasks. Choose **New project** to keep any folder here, or run a command from it with `hytte run -- <command>`; configured coding-agent hooks are grouped automatically. When no projects exist, type **Create project** in Search Hytte to start. Use **Attach** to link a kept note or a file on the Shelf.
-- **Search Hytte** opens a keyboard palette. Try `25m focus`, `mute mic`, `open 3000`, or `last error`. Use Up and Down to select a result and Enter to open it. Pinned shortcuts appear when the search box is empty. Set a global shortcut in **Settings → Hotkeys → Search Hytte**.
+- **Inbox** on Home shows waiting agents, task results, and finished downloads. Filter by **Attention**, **Failed**, or **Downloads**. Hover a row or move to it with the keyboard for **Clear**. **Clear all** clears completed activity across filters, while live requests stay available. **Undo** restores the last clear for ten seconds. The focus recap opens activity from that session. In **Settings → Panes → Inbox history**, you can keep up to seven days of recent activity on this PC and choose whether to include masked error output.
+- **Projects** on Home groups tasks and agents with a known working folder and shows dev servers linked to those tasks. Choose **New project** to keep any folder here, or run a command from it with `hytte run -- <command>`; configured coding-agent hooks are grouped automatically. When no projects exist, type **Create project** in Search Hytte to start. Use **Attach** to link a kept note or a file on the Shelf. Unpinning leaves those links on the saved project. **Remove…** removes the saved project and its links after confirmation.
+- **Search Hytte** opens a keyboard palette. Try `25m focus`, `mute mic`, `open 3000`, or `last error`. Search for actions, projects, kept notes, Shelf files, Inbox activity, and Settings. Use Up and Down or Page Up and Page Down to browse, Enter to open the selected result, and Tab to move to buttons. Selecting a kept note copies its text. Pinned shortcuts appear when the search box is empty. Set a global shortcut in **Settings → Hotkeys → Search Hytte**.
 
 ## What the pill is telling you
 
@@ -102,7 +102,7 @@ Set **Open the pill** in [Settings → Hotkeys](07-settings.md#hotkeys) (click t
 | Key | Does |
 |---|---|
 | Left / Right | Previous / next pane. |
-| 1 to 9 | Jump to that pane. |
+| 1 to 9 | Jump to one of the first nine active panes, in strip order. |
 | Tab / Shift+Tab | Move between buttons. |
 | Enter or Space | Press the highlighted button. |
 | Esc or the hotkey | Close the pill and go back to your window. |

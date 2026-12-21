@@ -272,7 +272,7 @@ pub struct Shelf {
     pub screenshots: bool,
     /// Seconds a screenshot stays on the shelf before it is removed (0 = keep it).
     pub screenshot_secs: u64,
-    /// Remove a screenshot from the shelf (and delete its copy) once it has been pasted.
+    /// Accepted for compatibility with older settings files.
     pub delete_after_paste: bool,
     /// Put files you copy (Ctrl+C, not cut) on the shelf, by reference. Off unless switched on.
     pub shelve_copied: bool,
@@ -286,7 +286,7 @@ impl Default for Shelf {
             remove_after_drag: true,
             screenshots: true,
             screenshot_secs: 60,
-            delete_after_paste: true,
+            delete_after_paste: false,
             shelve_copied: false,
         }
     }
@@ -386,7 +386,7 @@ impl Default for Calendar {
 #[serde(default)]
 pub struct Downloads {
     pub enabled: bool,
-    /// Folder to watch; empty = the user's Downloads folder. Read at startup.
+    /// Folder to watch; empty = the user's Downloads folder.
     pub folder: Option<String>,
 }
 impl Default for Downloads {
@@ -443,6 +443,7 @@ impl Default for Agent {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Timer {
+    pub presets: BTreeMap<String, u32>,
     pub sound: bool,
     pub break_min: u32,
     pub long_break_min: u32,
@@ -459,6 +460,7 @@ impl Default for Timer {
             long_break_min: 15,
             rounds: 2,
             focus_dnd: true,
+            presets: BTreeMap::new(),
         }
     }
 }
@@ -480,9 +482,13 @@ pub struct Panes {
     /// The Ask pane (shows only while `[ai] enabled`).
     pub ask: bool,
     pub inbox: bool,
+    pub inbox_history: bool,
+    pub inbox_keep_errors: bool,
     /// The tab order, as pane names ("home,media,..."). Set by the arrows in the settings
     /// window; panes not named keep their usual place after the ones that are.
     pub order: String,
+    /// Legacy pane favorites. Read for config compatibility; no longer affects navigation.
+    pub pinned: String,
     /// Switches for the `[[script_pane]]`s, by place: `script1`, `script2` ... Only written
     /// when off. Read them with [`Panes::script_on`].
     #[serde(flatten, skip_serializing_if = "BTreeMap::is_empty")]
@@ -531,6 +537,9 @@ impl Default for Panes {
             weather: true,
             ask: false,
             inbox: true,
+            inbox_history: false,
+            inbox_keep_errors: false,
+            pinned: String::new(),
             order: String::new(),
             scripts: BTreeMap::new(),
         }
@@ -581,6 +590,7 @@ pub struct Breaks {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    pub notifications: Notifications,
     pub panes: Panes,
     pub weather: Weather,
     pub media: Media,
@@ -605,6 +615,59 @@ pub struct Config {
     /// [`Config::named_actions`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub action: Vec<NamedAction>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Delivery {
+    Interrupt,
+    Inbox,
+    Mute,
+}
+
+impl Delivery {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Interrupt => "interrupt",
+            Self::Inbox => "inbox",
+            Self::Mute => "mute",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Notifications {
+    pub completed: Delivery,
+    pub failed: Delivery,
+    pub downloads: Delivery,
+    pub resources: Delivery,
+    pub meetings: Delivery,
+    pub reminders: Delivery,
+    pub presentation: bool,
+}
+
+impl Default for Notifications {
+    fn default() -> Self {
+        Self {
+            completed: Delivery::Inbox,
+            failed: Delivery::Interrupt,
+            downloads: Delivery::Interrupt,
+            resources: Delivery::Interrupt,
+            meetings: Delivery::Interrupt,
+            reminders: Delivery::Interrupt,
+            presentation: false,
+        }
+    }
+}
+
+impl Notifications {
+    pub fn route(&self, rule: Delivery, focusing: bool) -> Delivery {
+        match rule {
+            Delivery::Interrupt if self.presentation || focusing => Delivery::Inbox,
+            rule => rule,
+        }
+    }
 }
 
 /// `[moments]`: short cards for things that happen to the PC.
@@ -1006,6 +1069,14 @@ pub fn set(key: &str, v: Val) -> std::io::Result<Option<Config>> {
 }
 
 /// `set` for a text value (the one setting that is a list written as a string).
+pub fn set_focus_presets(presets: &BTreeMap<String, u32>) -> std::io::Result<Option<Config>> {
+    let mut table = toml_edit::InlineTable::new();
+    for (name, &minutes) in presets {
+        table.insert(name, i64::from(minutes).into());
+    }
+    set_any("timer.presets", table)
+}
+
 pub fn set_text(key: &str, v: &str) -> std::io::Result<Option<Config>> {
     set_any(key, v.to_string())
 }
@@ -1014,15 +1085,21 @@ fn set_any(key: &str, v: impl Into<toml_edit::Value>) -> std::io::Result<Option<
     let path = config_path();
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
-        Err(_) => toml::to_string_pretty(&Config::default()).unwrap_or_default(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            toml::to_string_pretty(&Config::default()).unwrap_or_default()
+        }
+        Err(err) => return Err(err),
     };
     let Some(next) = with_value(&text, key, v) else {
+        return Ok(None);
+    };
+    let Some(config) = parse(&next) else {
         return Ok(None);
     };
     if next != text {
         write_atomic(&path, &next)?;
     }
-    Ok(parse(&next))
+    Ok(Some(config))
 }
 
 /// Make sure `key` is in config.toml with a comment above it saying what it takes, so
@@ -1090,6 +1167,9 @@ pub(crate) fn with_value(text: &str, key: &str, v: impl Into<toml_edit::Value>) 
 
 /// Opt-in autostart via HKCU\...\Run. No-op off Windows.
 pub fn ensure_autostart(enable: bool) {
+    if !hytte_proto::instance_suffix().is_empty() {
+        return;
+    }
     #[cfg(windows)]
     {
         use windows::Win32::Foundation::ERROR_SUCCESS;

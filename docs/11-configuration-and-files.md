@@ -123,7 +123,7 @@ Hytte writes `config.toml` only to create it on first run (`config::save`), for 
 | `remove_after_drag` | `true` | Remove a tile after a successful drag-out. |
 | `screenshots` | `true` | Snipping Tool screenshots (Win+Shift+S) go on the shelf as PNGs in `%APPDATA%\Hytte\shelf\` (clipboard owner `SnippingTool.exe` or `ScreenClippingHost.exe`); other apps' images are left alone; nothing in game mode or paused. Live. |
 | `screenshot_secs` | `60` | A screenshot leaves the shelf (PNG deleted) after this long; `0` keeps it. Only for screenshots taken while Hytte runs. |
-| `delete_after_paste` | `true` | Delete a screenshot ~2 s after you Ctrl+V it while still on the clipboard. Only Hytte's own copy, only while still on the shelf. An older file may say `false` explicitly; that is respected. |
+| `delete_after_paste` | legacy | Accepted in older files. Screenshot retention now uses `screenshot_secs`. |
 
 | `shelve_copied` | `false` | Files you copy in Explorer (Ctrl+C; `Preferred DropEffect` says copy, not cut) go on the shelf **by reference**, whatever `mode` says. Apps that put a file list on the clipboard without a drop effect, and apps that mark their copy private, are skipped. Live. |
 
@@ -142,11 +142,11 @@ Hytte writes `config.toml` only to create it on first run (`config::save`), for 
 | `[ai] hotkey` | `""` | Global hotkey that opens the Ask pane with the cursor ready, e.g. `Win+Alt+A`. Empty = off. |
 | `[hog] enabled` | `true` | Warn about a process using lots of CPU or memory ([section 9](09-workers.md#resource-hogs-hogrs-hog)). |
 | `[hog] cpu_pct` / `secs` / `mem_mb` | `70` / `30` / `4096` | Percent of the **whole machine** (all cores = 100) for this long; working set in MB, alerting at once. |
-| `[downloads] enabled` / `folder` | `true` / none | Show browser downloads as tasks (switching on starts the watcher; off hides its tasks until restart) / folder to watch (default Downloads; read at startup). |
+| `[downloads] enabled` / `folder` | `true` / none | Monitor browser downloads in the chosen folder. Both settings apply live. A folder that cannot be watched is retried. |
 | `[calendar] enabled` / `lead_min` | `false` / `10` | Heads-up before the next event (off by default: titles are private; switching on starts reading; off drops heads-ups until restart) / minutes before the start. |
 | `[timer] sound` | `true` | Ring when a timer ends until **Stop alarm** (2 min max). |
 | `[timer] focus_dnd` | `true` | A Focus session turns on Windows Do Not Disturb and puts it back ([section 9](09-workers.md#do-not-disturb-dndrs)). Hytte holds its own alerts during Focus either way. |
-| `[panes] media` / `shelf` / `tasks` / `timer` / `power` / `weather` (`true`), `notes` / `todo` / `ask` (`false` since 1.9.1) | see left | Show that pane's tab (Music, Shelf, Tasks, Timer and Battery still only when they have something to show). The quick controls (Home) have no switch: they always show. |
+| `[panes] media` / `shelf` / `tasks` / `timer` / `power` / `weather` (`true`), `notes` / `todo` / `ask` (`false` since 1.9.1) | see left | Enable that pane in navigation. Activity-based panes appear when relevant; Home always shows. |
 | `[panes] order` | `""` | The tab order as names ("home,media,..."). Set by the arrows in the settings window; names left out keep their usual place after those listed. |
 | `[panes] script1` … `script12` | `true` | Switch for each custom pane, by its slot (the place among `[[script_pane]]`s, then approved packs); written only when off. Their keys in `order` are the same names. Hytte moves a pane's switch and place when slots shift (`packs::remap_slots`, `pane-slots.json`). |
 | `[[script_pane]] name` | none | The tab's label (cut to 16 characters; unnamed and repeated names are skipped; at most 12 custom panes in all, config panes first, then approved packs). |
@@ -166,6 +166,10 @@ Hytte writes `config.toml` only to create it on first run (`config::save`), for 
 | `[media] lyrics_live` | `true` | Follow the song line by line when the lyrics are timed; off shows the words as a list. |
 | `[breaks] eyes_min` / `stretch_min` / `water_min` | `0` / `0` / `0` | Minutes between each reminder; 0 = off. |
 | `[timer] break_min` / `long_break_min` / `rounds` | `5` / `15` / `2` | Short and long break lengths; every `rounds`-th Focus is followed by a long break, and a Focus or Break timer shows that many round dots. |
+
+Legacy `[panes] pinned` values are still accepted when reading configuration, but no longer affect pane navigation. The selected pane expands into a named tab, while other active panes appear as icons. The optional `inbox_history` and `inbox_keep_errors` switches under the same section write activity to `inbox.json` for up to seven days. Removed Shelf copies are held in `shelf-recovery`.
+
+`[notifications]` accepts `"interrupt"`, `"inbox"`, or `"mute"` for `completed`, `failed`, `downloads`, `resources`, `meetings`, and `reminders`. Set `presentation = true` to route these interruptions to Inbox. Focus sessions apply the same routing while active. `[timer.presets]` maps a named preset to 1–180 minutes.
 
 ## The timer's persistence
 

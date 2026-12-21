@@ -579,6 +579,32 @@ impl Renderer {
 
     /// Body of one scene (and its tab strip), in pill-local coordinates.
     pub(super) fn content(&self, fr: &Frame, scene: Scene, w: f32, h: f32, pad_r: f32) {
+        let empty = match scene {
+            Scene::ExpMedia if fr.model.media.is_none() => Some("Nothing is playing"),
+            Scene::ExpShelf if fr.model.shelf.is_empty() && !fr.model.clips_shown() => {
+                Some("Drop a file or text here")
+            }
+            Scene::ExpAgents if fr.model.agent_count() == 0 => Some("No coding agents are active"),
+            Scene::ExpTasks if fr.model.shell_count() == 0 && fr.model.ports.is_empty() => {
+                Some("No active commands or dev servers")
+            }
+            Scene::ExpPower if fr.model.power.is_none() => {
+                Some("Battery information is unavailable")
+            }
+            _ => None,
+        };
+        if let Some(text) = empty {
+            self.text(
+                text,
+                &self.f.small_l,
+                20.0,
+                10.0,
+                w - 40.0,
+                24.0,
+                self.cc(self.fg(), 0.7),
+            );
+            return;
+        }
         match scene {
             Scene::Sentinel => {}
             Scene::Idle => self.idle(fr, w, h),
