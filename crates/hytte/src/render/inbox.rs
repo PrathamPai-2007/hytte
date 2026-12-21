@@ -1,5 +1,5 @@
 use super::*;
-use crate::ui_state::{InboxFilter, OutcomeKey, INBOX_PAGE};
+use crate::ui_state::{InboxFilter, OutcomeKey, INBOX_PAGE, INBOX_ROW_H};
 
 impl Renderer {
     pub(super) fn exp_inbox(&self, fr: &Frame, w: f32) {
@@ -88,23 +88,32 @@ impl Renderer {
             );
             return;
         }
-        let rows = m
-            .waiting_agents()
-            .map(|t| (None, Some(t)))
-            .chain(m.inbox.outcomes().map(|o| {
-                let task = match &o.key {
-                    OutcomeKey::Task(id) => m.inbox_task(id).filter(|task| {
-                        o.terminal
-                            .as_ref()
-                            .is_some_and(|(_, started)| task.started == *started)
-                    }),
-                    _ => None,
-                };
-                (Some(o), task)
-            }));
+        let (needs_you, activity) = m.inbox_headers(first, visible);
         let today = crate::timer::local_day(crate::timer::now_ms());
-        for (i, (outcome, task)) in rows.skip(first).take(INBOX_PAGE).enumerate() {
-            let y = 69.0 + i as f32 * 42.0;
+        let mut y = 69.0;
+        let mut pending = needs_you;
+        for (i, row) in m.inbox_rows().skip(first).take(INBOX_PAGE).enumerate() {
+            let (outcome, task) = (row.outcome, row.task);
+            let heading = if i == 0 && needs_you {
+                Some("Needs you")
+            } else if activity && outcome.is_some() && (i == 0 || pending) {
+                pending = false;
+                Some("Activity")
+            } else {
+                None
+            };
+            if let Some(label) = heading {
+                self.text(
+                    label,
+                    &self.f.small_l,
+                    20.0,
+                    y,
+                    w - 40.0,
+                    17.0,
+                    self.cc(self.fg(), 0.78),
+                );
+                y += 18.0;
+            }
             let (text, status, tone) = match (outcome, task) {
                 (Some(o), _) => (o.text.as_str(), o.status.as_str(), o.tone),
                 (None, Some(t)) => (t.label.as_str(), "Waiting for you", Tone::Warn),
@@ -116,7 +125,14 @@ impl Renderer {
                 Tone::Done => GREEN,
                 Tone::Info => BLUE,
             };
-            self.fill_rr(16.0, y, w - 32.0, 38.0, 9.0, self.cc(self.fg(), 0.05));
+            self.fill_rr(
+                16.0,
+                y,
+                w - 32.0,
+                INBOX_ROW_H - 3.0,
+                9.0,
+                self.cc(self.fg(), 0.05),
+            );
             self.text(
                 text,
                 &self.f.small_l,
@@ -127,12 +143,19 @@ impl Renderer {
                 self.cc(self.fg(), 0.98),
             );
             let detail = outcome.map(|row| {
+                let detail = if (task.is_none() && row.terminal.is_some())
+                    || (row.terminal.is_none() && matches!(row.key, OutcomeKey::Task(_)))
+                {
+                    format!("{status} · Terminal unavailable")
+                } else {
+                    status.to_owned()
+                };
                 let day = crate::timer::local_day(row.wall_ms);
                 let time = crate::timer::clock(row.wall_ms);
                 if day == today {
-                    format!("{status} · {time}")
+                    format!("{detail} · {time}")
                 } else {
-                    format!("{status} · {:02}-{:02} {time}", day / 100 % 100, day % 100)
+                    format!("{detail} · {:02}-{:02} {time}", day / 100 % 100, day % 100)
                 }
             });
             self.text(
@@ -145,7 +168,7 @@ impl Renderer {
                 self.cc(accent, 0.95),
             );
             if let Some(row) = outcome {
-                let hovered = self.over(16.0, y, w - 32.0, 38.0);
+                let hovered = self.over(16.0, y, w - 32.0, INBOX_ROW_H - 3.0);
                 if hovered || fr.model.keyboard {
                     self.button(
                         "Clear",
@@ -168,7 +191,7 @@ impl Renderer {
                         86.0,
                         24.0,
                         accent,
-                        Action::InboxTask(t.id.clone(), InboxTaskAction::CopyError),
+                        Action::InboxLiveTask(t.id.clone(), t.started, InboxTaskAction::CopyError),
                     );
                 }
                 if t.failed() && t.rerunnable() {
@@ -179,7 +202,7 @@ impl Renderer {
                         62.0,
                         24.0,
                         self.fg(),
-                        Action::InboxTask(t.id.clone(), InboxTaskAction::Rerun),
+                        Action::InboxLiveTask(t.id.clone(), t.started, InboxTaskAction::Rerun),
                     );
                 } else if t.pid.is_some() && (!t.failed() || t.stderr.is_empty()) {
                     self.button(
@@ -189,7 +212,17 @@ impl Renderer {
                         76.0,
                         24.0,
                         self.fg(),
-                        Action::InboxTask(t.id.clone(), InboxTaskAction::Terminal),
+                        Action::InboxLiveTask(t.id.clone(), t.started, InboxTaskAction::Terminal),
+                    );
+                } else if outcome.is_none() {
+                    self.button(
+                        "View agent",
+                        w - 110.0,
+                        y + 7.0,
+                        86.0,
+                        24.0,
+                        accent,
+                        Action::SearchAgent(t.id.clone(), t.started),
                     );
                 }
             } else if let Some(row) = outcome.filter(|row| row.error.is_some()) {
@@ -201,23 +234,6 @@ impl Renderer {
                     24.0,
                     accent,
                     Action::CopyInboxError(row.key.clone()),
-                );
-            } else if let Some((id, started)) =
-                outcome
-                    .and_then(|o| o.terminal.as_ref())
-                    .filter(|(id, started)| {
-                        m.inbox_task(id)
-                            .is_some_and(|task| task.started == *started && task.pid.is_some())
-                    })
-            {
-                self.button(
-                    "Terminal",
-                    w - 100.0,
-                    y + 7.0,
-                    76.0,
-                    24.0,
-                    self.fg(),
-                    Action::InboxTerminal(id.clone(), *started),
                 );
             } else if let Some(OutcomeKey::Download(path)) = outcome
                 .filter(|o| o.status != "File unavailable")
@@ -242,8 +258,9 @@ impl Renderer {
                     Action::InboxFile(path.clone(), true),
                 );
             }
+            y += INBOX_ROW_H;
         }
-        let nav_y = 74.0 + visible as f32 * 42.0;
+        let nav_y = y + 5.0;
         if first > 0 {
             self.button(
                 "Previous",

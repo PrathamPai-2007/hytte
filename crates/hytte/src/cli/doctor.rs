@@ -129,6 +129,13 @@ fn daemon_line() -> Line {
     }
 }
 
+#[cfg(windows)]
+pub(crate) fn setup_health() -> Vec<Line> {
+    let mut lines = integration_checks();
+    pack_checks(&mut lines);
+    lines
+}
+
 pub fn checks() -> Vec<Line> {
     let mut v = vec![];
     let exe: Option<PathBuf> = std::env::current_exe().ok();
@@ -157,6 +164,24 @@ pub fn checks() -> Vec<Line> {
         )
     });
 
+    v.extend(integration_checks());
+    let cfg = crate::config::config_path();
+    match std::fs::read_to_string(&cfg) {
+        Ok(text) => match crate::config::problem(&text, true) {
+            Some(p) => v.push(Line::fail(
+                format!("config.toml: {p}"),
+                format!("edit {}", cfg.display()),
+            )),
+            None => v.push(Line::ok("config.toml is fine")),
+        },
+        Err(_) => v.push(Line::ok("no config.toml (defaults in use)")),
+    }
+    pack_checks(&mut v);
+    v
+}
+
+fn integration_checks() -> Vec<Line> {
+    let mut v = Vec::new();
     #[cfg(windows)]
     {
         let shells = crate::setup::shell_status();
@@ -195,21 +220,14 @@ pub fn checks() -> Vec<Line> {
         v.push(mcp_line(name, m));
     }
 
-    let cfg = crate::config::config_path();
-    match std::fs::read_to_string(&cfg) {
-        Ok(text) => match crate::config::problem(&text, true) {
-            Some(p) => v.push(Line::fail(
-                format!("config.toml: {p}"),
-                format!("edit {}", cfg.display()),
-            )),
-            None => v.push(Line::ok("config.toml is fine")),
-        },
-        Err(_) => v.push(Line::ok("no config.toml (defaults in use)")),
-    }
-    for pack in crate::packs::scan() {
-        check_pack(&pack, &mut v);
-    }
     v
+}
+
+fn pack_checks(lines: &mut Vec<Line>) {
+    let packs = crate::packs::scan();
+    for pack in &packs {
+        check_pack(pack, lines);
+    }
 }
 
 fn check_pack(pack: &crate::packs::Pack, lines: &mut Vec<Line>) {

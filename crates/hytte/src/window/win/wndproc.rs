@@ -469,12 +469,13 @@ pub(super) unsafe extern "system" fn wndproc(
             let code = (lparam.0 & 0xFFFF) as u32;
             // Left or right click: the same menu (there is no window to open).
             if code == WM_RBUTTONUP || code == WM_LBUTTONUP {
-                let (paused, auto, hotkey, moved) = with_ui(|ui| {
+                let (paused, auto, hotkey, moved, presentation) = with_ui(|ui| {
                     (
                         ui.paused,
                         ui.cfg.general.autostart,
                         ui.cfg.general.hotkey.clone(),
                         !ui.positions.is_empty(),
+                        ui.cfg.notifications.presentation,
                     )
                 })
                 .unwrap_or_default();
@@ -488,6 +489,7 @@ pub(super) unsafe extern "system" fn wndproc(
                     monitors().len() > 1,
                     moved,
                     &hotkey,
+                    presentation,
                 );
             }
             return LRESULT(0);
@@ -528,6 +530,9 @@ pub(super) unsafe extern "system" fn wndproc(
                 }
                 17 => {
                     with_ui(|ui| ui.next_monitor());
+                }
+                22 => {
+                    with_ui(|ui| ui.run_action(hwnd, Action::Presentation(!ui.cfg.notifications.presentation)));
                 }
                 21 => {
                     with_ui(|ui| ui.place_reset_all());

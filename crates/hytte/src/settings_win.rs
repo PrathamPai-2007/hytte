@@ -25,6 +25,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 const T_ANIM: usize = 1;
 const WM_PACK_RESULT: u32 = WM_APP + 1;
+const WM_HEALTH_RESULT: u32 = WM_APP + 2;
 
 enum PackResult {
     Index(
@@ -110,6 +111,8 @@ struct State {
     /// What was typed to filter the rows.
     query: String,
     packs: PackBrowser,
+    health: Option<Vec<crate::cli::doctor::Line>>,
+    health_result: Option<std::sync::mpsc::Receiver<Vec<crate::cli::doctor::Line>>>,
     pack_result: Option<std::sync::mpsc::Receiver<Result<PackResult, String>>>,
     /// The hotkey setting waiting for a key combination (a click on its row starts it).
     capture: Option<&'static str>,
@@ -233,6 +236,8 @@ pub fn open(cfg: &Config) {
                 unsaved: Default::default(),
                 query: String::new(),
                 packs: PackBrowser::default(),
+                health: None,
+                health_result: None,
                 pack_result: None,
                 capture: None,
             })
@@ -253,6 +258,32 @@ pub fn open_filtered(cfg: &Config, query: &str) {
                 state.target = 0.0;
                 state.scroll.set_target(0.0);
                 state.scroll.snap();
+                redraw(state, hwnd);
+            },
+            hwnd,
+        );
+    }
+}
+
+pub(crate) fn open_health(cfg: &Config) {
+    open_filtered(cfg, "Setup health");
+    if let Ok(hwnd) = unsafe { FindWindowW(w!("HytteSettings"), None) } {
+        with(
+            |state, hwnd| {
+                start_health(state, hwnd);
+                redraw(state, hwnd);
+            },
+            hwnd,
+        );
+    }
+}
+
+pub(crate) fn open_search_hotkey(cfg: &Config, message: &str) {
+    open_filtered(cfg, "Search Hytte");
+    if let Ok(hwnd) = unsafe { FindWindowW(w!("HytteSettings"), None) } {
+        with(
+            |state, hwnd| {
+                state.toast = Some((message.into(), Instant::now()));
                 redraw(state, hwnd);
             },
             hwnd,
@@ -354,6 +385,8 @@ fn redraw(s: &mut State, hwnd: HWND) {
         toast,
         query: &s.query,
         packs: Some(&s.packs),
+        health: s.health.as_deref(),
+        health_busy: s.health_result.is_some(),
         capture: s.capture,
     };
     let out = s.rend.draw_settings_window(&s.cfg, &view, &mut s.hits);
@@ -377,6 +410,28 @@ fn redraw(s: &mut State, hwnd: HWND) {
             let _ = KillTimer(Some(hwnd), T_ANIM);
         }
     }
+}
+
+fn start_health(s: &mut State, hwnd: HWND) {
+    if s.health_result.is_some() {
+        return;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    s.health_result = Some(rx);
+    let window = hwnd.0 as usize;
+    std::thread::spawn(move || {
+        crate::proc::eco_thread();
+        if tx.send(crate::cli::doctor::setup_health()).is_ok() {
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(window as *mut _)),
+                    WM_HEALTH_RESULT,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        }
+    });
 }
 
 fn pack_request(s: &mut State, hwnd: HWND, action: Action) {
@@ -580,6 +635,20 @@ fn save_setting(s: &mut State, key: &'static str, value: SettingValue) {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
+        WM_HEALTH_RESULT => {
+            with(
+                |s, hwnd| {
+                    if let Some(lines) = s.health_result.as_ref().and_then(|rx| rx.try_recv().ok())
+                    {
+                        s.health = Some(lines);
+                        s.health_result = None;
+                        redraw(s, hwnd);
+                    }
+                },
+                hwnd,
+            );
+            return LRESULT(0);
+        }
         WM_PACK_RESULT => {
             with(
                 |s, hwnd| {
@@ -767,6 +836,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                                 let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
                                 return;
                             }
+                            Action::SetupHealth => start_health(s, hwnd),
                             Action::ReplayWelcome => {
                                 crate::window::replay_welcome();
                                 let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));

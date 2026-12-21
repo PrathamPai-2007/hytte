@@ -99,7 +99,8 @@ pub const CHARGE_HOLD: Duration = Duration::from_secs(3);
 /// Events marshalled from worker threads to the UI thread.
 #[derive(Debug, Clone)]
 pub enum UiEvent {
-    BatchDone(crate::drop::DropResult),
+    BatchDone(crate::drop::DropResult, PathBuf),
+    BrowserImage(Result<crate::shelf::ShelfItem, String>),
     BackupChooser(Option<bool>),
     BackupResult(String, bool),
     ReplayWelcome,
@@ -339,6 +340,8 @@ pub struct Model {
     pub day: DayStats,
     pub shelf: Vec<ShelfItem>,
     pub shelf_sel: Option<u64>,
+    pub screenshot_expiry: bool,
+    pub expiring_shots: std::collections::HashSet<u64>,
     /// First shelf tile in view when there are more than `SHELF_VISIBLE`.
     pub shelf_off: usize,
     pub shelf_batch: Option<Vec<u64>>,
@@ -354,6 +357,9 @@ pub struct Model {
     pub timer_panel: bool,
     /// Minutes the panel will start with (wheel / presets / typed digits).
     pub timer_min: u32,
+    pub preset_edit: Option<crate::textedit::TextEdit>,
+    pub preset_problem: Option<&'static str>,
+    pub preset_replace: Option<String>,
     /// When the last minutes digit was typed: the next one within a moment extends it.
     pub timer_typed: Option<Instant>,
     pub timer_done: Option<(crate::timer::TimerKind, Instant)>,

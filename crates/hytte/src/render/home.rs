@@ -97,6 +97,9 @@ impl Renderer {
     const CONTROL_X: f32 = 119.0;
     const CONTROL_RIGHT: f32 = 83.0;
     const ICON_X: f32 = 33.0;
+    // Compensate for the Segoe glyph bearings so the visible icons share a center.
+    const SPEAKER_X: f32 = Self::ICON_X + 0.75;
+    const MUTED_X: f32 = Self::ICON_X - 0.25;
 
     fn home_audio(&self, m: &Model, w: f32) {
         let (y, cy) = (74.0, 89.0);
@@ -112,7 +115,11 @@ impl Renderer {
             let (_, hover, _, saved) = self.press(16.0, y, 34.0, 30.0, Action::ToggleSpeaker);
             self.glyph(
                 icon,
-                Self::ICON_X,
+                if muted {
+                    Self::MUTED_X
+                } else {
+                    Self::SPEAKER_X
+                },
                 cy,
                 17.0,
                 if muted {
@@ -158,7 +165,13 @@ impl Renderer {
                 self.cc(self.fg(), 0.78),
             );
         } else {
-            self.glyph('\u{E74F}', Self::ICON_X, cy, 17.0, self.cc(self.fg(), 0.45));
+            self.glyph(
+                '\u{E74F}',
+                Self::MUTED_X,
+                cy,
+                17.0,
+                self.cc(self.fg(), 0.45),
+            );
             self.text(
                 "Volume",
                 &self.f.small_l,
@@ -195,7 +208,7 @@ impl Renderer {
         let width = w - x - Self::CONTROL_RIGHT;
         self.glyph(
             '\u{E706}',
-            Self::ICON_X - 0.75,
+            Self::ICON_X - 2.75,
             cy,
             13.5,
             self.cc(self.fg(), 0.8),
@@ -255,13 +268,6 @@ impl Renderer {
                 Action::OpenInbox(false),
                 m.panes.inbox,
                 m.inbox_count() > 0,
-            ),
-            (
-                "Projects",
-                '\u{E8B7}',
-                Action::Projects(None),
-                true,
-                m.has_projects(),
             ),
             ("Settings", '\u{E713}', Action::OpenConfig, true, true),
         ];

@@ -14,6 +14,10 @@ Windows may warn you the first time, because `hytte.exe` isn't code-signed. Choo
 
 Hytte adds itself to your `PATH`, so the `hytte` command works in any terminal you open from now on. It also adds a Start Menu shortcut and starts with Windows. To stop that, untick **Launch at startup** in the tray menu.
 
+## First run
+
+Choose a sample build result, try dropping a file onto the Shelf, or start a five-minute timer. The sample is labeled and creates no Inbox entry. Afterward, you can opt in to **Win + Alt + H** for [Search Hytte](12-search.md). If it is taken, Settings opens so you can choose another. Search is always available from Home. Choose **Skip** to close the welcome card or replay it from Settings.
+
 ## Finish setting up
 
 Click the tray icon and choose what you use:
@@ -34,8 +38,6 @@ It lists what's working and how to fix what isn't.
 1. Point at the pill. It opens.
 2. Run `hytte run -- ping -n 6 localhost` and watch the task appear.
 3. Drag a file to the top of the screen and drop it on the pill. Drag it back out when you want it.
-
-The first time you point at the pill, three short cards show what it can do. **Skip** ends them; they don't come back.
 
 ## The tray menu
 

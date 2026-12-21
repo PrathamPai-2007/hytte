@@ -17,13 +17,17 @@ pub enum Attachment {
     File(u64),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Shortcut {
     Mic,
     Timer,
     Inbox,
     Projects,
+    Project(String),
+    Pane(String),
+    Script(String, Option<String>),
+    Focus(String),
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -33,6 +37,7 @@ pub struct ProjectStore {
     pub pins: BTreeMap<String, Vec<Attachment>>,
     unpinned: BTreeSet<String>,
     pub shortcuts: Vec<Shortcut>,
+    pub recent: Vec<String>,
     #[serde(skip)]
     pub read_only: bool,
 }
@@ -44,6 +49,7 @@ impl Default for ProjectStore {
             pins: BTreeMap::new(),
             unpinned: BTreeSet::new(),
             shortcuts: vec![Shortcut::Mic, Shortcut::Timer, Shortcut::Inbox],
+            recent: Vec::new(),
             read_only: false,
         }
     }
@@ -67,12 +73,13 @@ impl ProjectStore {
                             store.pins.pop_last();
                         }
                         store.unpinned.retain(|key| store.pins.contains_key(key));
+                        store.recent.truncate(5);
                         let mut seen = Vec::new();
                         store.shortcuts.retain(|key| {
                             if seen.contains(key) {
                                 false
                             } else {
-                                seen.push(*key);
+                                seen.push(key.clone());
                                 true
                             }
                         });
@@ -96,6 +103,12 @@ impl ProjectStore {
             ));
         }
         crate::setup::write_file(path, &serde_json::to_vec(self)?)
+    }
+
+    pub fn touch_recent(&mut self, key: &str) {
+        self.recent.retain(|old| old != key);
+        self.recent.insert(0, key.to_owned());
+        self.recent.truncate(5);
     }
 
     pub fn toggle_project(&mut self, key: &str) -> bool {
@@ -165,14 +178,6 @@ impl Project<'_> {
 }
 
 impl Model {
-    pub fn has_projects(&self) -> bool {
-        !self.project_store.pins.is_empty()
-            || self
-                .tasks
-                .iter()
-                .any(|task| self.visible(task) && project_key(task).is_some())
-    }
-
     pub fn projects(&self) -> BTreeMap<&str, Project<'_>> {
         let mut projects = BTreeMap::new();
         for (key, items) in &self.project_store.pins {
@@ -228,6 +233,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn search_shortcuts_keep_legacy_ids_and_bound_recent_projects() {
+        let mut store: ProjectStore =
+            serde_json::from_str(r#"{"shortcuts":["mic","timer","inbox"]}"#).unwrap();
+        assert_eq!(
+            store.shortcuts,
+            [Shortcut::Mic, Shortcut::Timer, Shortcut::Inbox]
+        );
+        assert!(store.recent.is_empty());
+        for key in ["a", "b", "c", "d", "e", "f", "b"] {
+            store.touch_recent(key);
+        }
+        store.shortcuts.push(Shortcut::Focus("Writing".into()));
+        let json = serde_json::to_vec(&store).unwrap();
+        let loaded: ProjectStore = serde_json::from_slice(&json).unwrap();
+        assert_eq!(loaded.recent, ["b", "f", "e", "d", "c"]);
+        assert_eq!(
+            loaded.shortcuts.last(),
+            Some(&Shortcut::Focus("Writing".into()))
+        );
+    }
+
+    #[test]
     fn pins_round_trip_by_folder_and_keep_attachment_identity() {
         let mut store = ProjectStore::default();
         assert!(store.toggle_project(r"C:\one\app"));
@@ -261,7 +288,7 @@ mod tests {
         assert!(model.project_store.toggle_project(key));
         assert!(model.projects()[key].pinned);
         assert!(model.project_store.remove_project(key));
-        assert!(!model.has_projects());
+        assert!(model.projects().is_empty());
     }
 
     #[test]

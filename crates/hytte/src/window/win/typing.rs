@@ -23,6 +23,7 @@ pub(super) fn field_panel(f: Field) -> Panel {
         Field::Place => Panel::Weather,
         Field::Ask => Panel::Ask,
         Field::Search => Panel::Search,
+        Field::Preset => Panel::Timer,
     }
 }
 
@@ -131,6 +132,7 @@ impl Ui {
         if matches!(
             action,
             Action::BrowsePane(_)
+                | Action::SearchScript(..)
                 | Action::SearchShelf(_)
                 | Action::SearchInbox(_)
                 | Action::OpenInbox(_)
@@ -179,6 +181,10 @@ impl Ui {
         if f == Field::Place {
             self.place_typed(hwnd);
         }
+        if f == Field::Preset {
+            self.model.preset_problem = None;
+            self.model.preset_replace = None;
+        }
         if f == Field::Search {
             self.model.search_selected = 0;
         }
@@ -197,6 +203,10 @@ impl Ui {
         let before = self.model.edit_ref(f).text().to_string();
         let mut changed = true;
         match VIRTUAL_KEY(vk) {
+            VK_ESCAPE if f == Field::Preset => {
+                self.run_action(hwnd, Action::CancelPreset);
+                return;
+            }
             VK_ESCAPE => {
                 self.end_keyboard(true);
                 self.after_model_change(hwnd);
@@ -210,7 +220,7 @@ impl Ui {
                 self.model
                     .place_move(if VIRTUAL_KEY(vk) == VK_DOWN { 1 } else { -1 });
             }
-            VK_TAB if f == Field::Search => {
+            VK_TAB if matches!(f, Field::Search | Field::Preset) => {
                 self.model.end_typing();
                 self.kb_focus = None;
                 self.after_model_change(hwnd);
@@ -224,11 +234,21 @@ impl Ui {
                     VK_DOWN => 1,
                     _ => -1,
                 };
-                if len > 0 {
-                    self.model.search_selected = (self.model.search_selected as isize + step)
-                        .rem_euclid(len as isize)
-                        as usize;
+                let last = len.saturating_sub(1);
+                self.model.search_selected = self
+                    .model
+                    .search_selected
+                    .min(last)
+                    .saturating_add_signed(step)
+                    .min(last);
+            }
+            VIRTUAL_KEY(0x50) if ctrl && f == Field::Search => {
+                if let Some(action) = self.selected_search_result() {
+                    if let Some(key) = crate::render::search::shortcut(&action) {
+                        self.run_action(hwnd, Action::SearchPin(key));
+                    }
                 }
+                return;
             }
             VK_LEFT => self.model.edit_mut(f).left(shift, ctrl),
             VK_RIGHT => self.model.edit_mut(f).right(shift, ctrl),
@@ -276,17 +296,39 @@ impl Ui {
             }
             Field::Place => self.place_enter(hwnd),
             Field::Ask => self.ask_send(),
+            Field::Preset => {
+                self.run_action(hwnd, Action::SavePreset);
+                return;
+            }
             Field::Search => {
-                let rows = crate::render::search::results(&self.model);
-                let index = self.model.search_selected.min(rows.len().saturating_sub(1));
-                if let Some(row) = rows.into_iter().nth(index) {
-                    self.activate_search(hwnd, row.action);
+                if let Some(action) = self.selected_search_result() {
+                    self.activate_search(hwnd, action);
                 }
                 return;
             }
         }
         self.reset_caret(hwnd);
         self.after_model_change(hwnd);
+    }
+
+    fn selected_search_result(&mut self) -> Option<Action> {
+        let rows = crate::render::search::results(&self.model);
+        let index = self.model.search_selected.min(rows.len().saturating_sub(1));
+        let action = rows.into_iter().nth(index)?.action;
+        let rendered = self
+            .hits
+            .iter()
+            .filter_map(|hit| match &hit.action {
+                Action::SearchResult(action) => Some(action.as_ref()),
+                _ => None,
+            })
+            .nth(index % crate::render::search::PAGE);
+        if rendered == Some(&action) {
+            Some(action)
+        } else {
+            self.kick();
+            None
+        }
     }
 }
 

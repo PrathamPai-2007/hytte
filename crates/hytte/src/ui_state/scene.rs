@@ -362,9 +362,6 @@ impl Model {
         if self.selected == Some(Panel::Search) {
             v.push(Panel::Search);
         }
-        if self.selected == Some(Panel::Projects) {
-            v.push(Panel::Projects);
-        }
         if let Some(pane) = self
             .selected
             .filter(|pane| self.browsed_pane == Some(*pane))
@@ -410,6 +407,10 @@ impl Model {
     }
 
     pub fn panel(&self) -> Panel {
+        // Projects is opened through Search and stays out of the tab strip and wheel navigation.
+        if self.selected == Some(Panel::Projects) {
+            return Panel::Projects;
+        }
         let ps = self.panels();
         self.panel_from(&ps)
     }
@@ -565,7 +566,7 @@ impl Model {
             Scene::ExpSearch => (400.0, crate::render::search::height(self) + tab),
             #[cfg(not(windows))]
             Scene::ExpSearch => (400.0, 281.0 + tab),
-            Scene::ExpProjects => (380.0, 265.0 + tab),
+            Scene::ExpProjects => (380.0, 297.0 + tab),
             Scene::ExpAi => (380.0, self.ai_card_h()),
             Scene::ExpScript(i) => (380.0, self.script_h(i) + tab),
             Scene::ExpDrop => (380.0, 116.0),
@@ -584,7 +585,7 @@ impl Model {
             Scene::ExpCharge => (300.0, 52.0),
             // Running: ring + controls. Not running: the setup card.
             Scene::ExpTimer if self.timer.is_some() => (380.0, 85.0 + tab),
-            Scene::ExpTimer => (380.0, 150.0 + tab),
+            Scene::ExpTimer => (380.0, 184.0 + tab),
             Scene::ExpShelf => (
                 380.0,
                 self.shelf_tiles_h()

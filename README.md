@@ -15,13 +15,12 @@ It keeps keyboard focus in your current app until you choose to type in the pill
   <img src="docs/img/inbox.png" alt="Inbox with activity filters and Clear all" width="420">
 </p>
 
-## New in v1.12.1
+## New in v1.12.2
 
-- **Control interruptions.** Route task results, downloads, resource alerts, meetings, and reminders to the pill, Inbox, or mute. Presentation mode keeps ordinary alerts in Inbox.
-- **Work through the Shelf in batches.** Select images to combine into a PDF, resize them, or compress each to a chosen size.
-- **Remember the next thing.** Schedule a to-do reminder and save named focus presets you can start from Search.
-- **Take Hytte with you.** Export and restore settings, notes, to-dos, projects, and optionally Shelf files.
-- **Find and clear activity.** Search across enabled panes and content, and clear one Inbox item or the whole Inbox with undo. The selected pane expands into a named tab; other panes with content stay as icons, while empty panes stay hidden. Volume and brightness share a cleaner layout on Home.
+- **Find and run things faster.** Filter Search by category, recover from small typos, and pin frequent actions. Waiting agents and recent projects appear when you open Search. Start with the examples in the [Search manual](manual/12-search.md).
+- **Try Hytte on first run.** Preview a sample build result, try the Shelf, or start a timer. Opt in to **Win + Alt + H** to open Search from any app. Use **Setup health** to check terminal hooks, agent connections, and pane packs.
+- **Keep and export files with fewer steps.** Drop supported images straight from Edge or Chrome, keep individual screenshots, and open the destination folder after a batch export.
+- **Everyday fixes.** Open Projects through Search, save a focus preset from Timer, and find waiting requests at the top of Inbox. Hytte also cleans up old executables after a successful update.
 
 ## What it does
 
@@ -83,7 +82,7 @@ Point at the pill to open it. Drop a file on it to park it. Right-click it for a
 - **[Hytte home page](https://hytte-windows.vercel.app)**
 - **[The manual](manual/README.md)**: every feature, setting and fix, in plain language.
 - **[Developer docs](docs/README.md)**: how Hytte works inside, and how to change it.
-- **[What's new in v1.12.1](docs/16-whats-new.md#1121)**
+- **[What's new in v1.12.2](docs/16-whats-new.md#1122)**
 - **[Issues](https://github.com/PrathamPai-2007/hytte/issues)**: something wrong or missing?
 
 ## License

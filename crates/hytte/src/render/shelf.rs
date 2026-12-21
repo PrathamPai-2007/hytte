@@ -234,6 +234,22 @@ impl Renderer {
                 self.cc(self.fg(), if sel || hov { 0.95 } else { 0.7 }),
                 hov,
             );
+            if batch.is_none()
+                && hov
+                && !sel
+                && m.screenshot_expiry
+                && m.expiring_shots.contains(&it.id)
+            {
+                self.button(
+                    "Keep",
+                    x + 6.0,
+                    y + s - 24.0,
+                    s - 12.0,
+                    22.0,
+                    self.fg(),
+                    Action::KeepScreenshot(it.id),
+                );
+            }
             if batch.is_none() && (hov || sel) && !it.owned {
                 let h2 = self.hit(
                     x + s - 14.0,
@@ -297,6 +313,9 @@ impl Renderer {
                 .into_iter()
                 .map(|(label, op)| (label, Action::ShelfOp(it.id, op)))
                 .collect();
+            if m.screenshot_expiry && m.expiring_shots.contains(&it.id) {
+                chips.insert(0, ("Keep", Action::KeepScreenshot(it.id)));
+            }
             chips.push((
                 if it.owned {
                     "Delete shelf copy"

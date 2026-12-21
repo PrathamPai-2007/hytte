@@ -307,7 +307,21 @@ impl Ui {
                     self.glowing(),
                 )
                 .clip;
+            let focused_inbox_action = (self.anim.scene == Scene::ExpInbox)
+                .then(|| {
+                    self.kb_focus
+                        .and_then(|i| self.hits.get(i))
+                        .map(|hit| hit.action.clone())
+                })
+                .flatten();
             self.rend.draw(&fr, crop, &mut self.hits);
+            if let Some(action) = focused_inbox_action {
+                let index = self.hits.iter().position(|hit| hit.action == action);
+                if self.kb_focus != index {
+                    self.kb_focus = index;
+                    moving = true;
+                }
+            }
             if self.model.drop_over {
                 let mut targets = [None; 2];
                 let mut index = 0;

@@ -195,6 +195,29 @@ impl Ui {
         self.model.timer_panel && self.model.timer.is_none()
     }
 
+    pub(super) fn try_search_hotkey(&self, hwnd: HWND, spec: &str) -> bool {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_NOREPEAT,
+        };
+        let Some((mods, key)) = crate::config::parse_hotkey(spec) else {
+            return false;
+        };
+        unsafe {
+            if RegisterHotKey(
+                Some(hwnd),
+                SEARCH_HOTKEY_ID,
+                HOT_KEY_MODIFIERS(mods) | MOD_NOREPEAT,
+                key,
+            )
+            .is_err()
+            {
+                return false;
+            }
+            let _ = UnregisterHotKey(Some(hwnd), SEARCH_HOTKEY_ID);
+        }
+        true
+    }
+
     /// (Re)register the global hotkey from the config.
     pub(super) fn register_hotkey(&self, hwnd: HWND) {
         use windows::Win32::UI::Input::KeyboardAndMouse::{

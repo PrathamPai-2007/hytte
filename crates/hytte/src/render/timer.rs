@@ -143,6 +143,52 @@ impl Renderer {
             });
             return;
         }
+        if m.preset_edit.is_some() {
+            self.text(
+                &format!("Save {} min focus preset", m.timer_min),
+                &self.f.title,
+                16.0,
+                12.0,
+                w - 32.0,
+                28.0,
+                self.cc(self.fg(), 1.0),
+            );
+            self.text_field(
+                fr,
+                Field::Preset,
+                (16.0, 48.0, w - 32.0, 34.0),
+                "Preset name",
+                0.0,
+            );
+            if let Some(problem) = m.preset_problem {
+                self.text(
+                    problem,
+                    &self.f.small_l,
+                    16.0,
+                    89.0,
+                    w - 32.0,
+                    22.0,
+                    self.cc(AMBER, 1.0),
+                );
+            }
+            let label = if m.preset_replace.is_some() {
+                "Replace preset"
+            } else {
+                "Save preset"
+            };
+            self.primary(label, 16.0, 119.0, 143.0, 30.0, GREEN, Action::SavePreset);
+            self.button(
+                "Cancel",
+                168.0,
+                119.0,
+                76.0,
+                30.0,
+                self.fg(),
+                Action::CancelPreset,
+            );
+            return;
+        }
+
         // Setup: length, presets, start.
         self.digits(
             &format!("{} min", m.timer_min),
@@ -233,6 +279,15 @@ impl Renderer {
             32.0,
             GREEN,
             start(TimerKind::Focus),
+        );
+        self.button(
+            "Save as preset",
+            16.0,
+            146.0,
+            122.0,
+            25.0,
+            fg,
+            Action::NamePreset,
         );
     }
 

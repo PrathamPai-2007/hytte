@@ -337,6 +337,85 @@ pub fn stage_dib(dib: &[u8]) -> Option<ShelfItem> {
     })
 }
 
+pub(crate) const BROWSER_IMAGE_LIMIT: usize = 16 * 1024 * 1024;
+
+#[cfg(test)]
+#[test]
+fn browser_images_require_supported_decodable_data() {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(2, 2)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    assert_eq!(browser_image_extension(png.get_ref()), Ok("png"));
+    assert!(browser_image_extension(&png.get_ref()[..24]).is_err());
+    assert!(browser_image_extension(b"GIF89a").is_err());
+    let oversized = vec![0u8; BROWSER_IMAGE_LIMIT + 1];
+    assert_eq!(
+        browser_image_extension(&oversized),
+        Err("Browser image exceeds 16 MB".into())
+    );
+}
+
+fn browser_image_extension(bytes: &[u8]) -> Result<&'static str, String> {
+    use image::ImageFormat::*;
+    if bytes.len() > BROWSER_IMAGE_LIMIT {
+        return Err("Browser image exceeds 16 MB".into());
+    }
+    let unsupported = || "Could not import image. Save it in the browser first.".to_owned();
+    let format = image::guess_format(bytes).map_err(|_| unsupported())?;
+    let extension = match format {
+        Png => "png",
+        Jpeg => "jpg",
+        WebP => "webp",
+        Bmp => "bmp",
+        _ => return Err(unsupported()),
+    };
+    let reader = || image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    let (w, h) = reader().into_dimensions().map_err(|_| unsupported())?;
+    if w == 0 || h == 0 || u64::from(w) * u64::from(h) > crate::convert::MAX_PIXELS {
+        return Err("Browser image is too large".into());
+    }
+    reader().decode().map_err(|_| unsupported())?;
+    Ok(extension)
+}
+
+pub(crate) fn stage_browser_image(bytes: &[u8], name: &str) -> Result<ShelfItem, String> {
+    let extension = browser_image_extension(bytes)?;
+    let stem: String = name
+        .rsplit_once('.')
+        .map_or(name, |(stem, _)| stem)
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | ' '))
+        .take(70)
+        .collect();
+    let stem = stem.trim();
+    let base = if stem.is_empty() {
+        "Browser image"
+    } else {
+        stem
+    };
+    let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = store_dir();
+    let err = |e| format!("Could not save browser image: {e}");
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    let path = unique_in(&dir, &format!("Browser - {base}.{extension}"));
+    if let Err(error) = std::fs::write(&path, bytes) {
+        let _ = std::fs::remove_file(&path);
+        return Err(err(error));
+    }
+    Ok(ShelfItem {
+        id: 0,
+        name: path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+        path,
+        is_dir: false,
+        owned: true,
+    })
+}
+
 pub fn stage_qr(img: image::GrayImage) -> Result<ShelfItem, String> {
     let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
     let dir = store_dir();

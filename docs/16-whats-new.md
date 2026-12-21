@@ -2,6 +2,16 @@
 
 What changed in each version, newest first. Each version ends with a short note for people who change Hytte.
 
+## 1.12.2
+
+- **Search is easier to browse and use from the keyboard.** Filter by category, use typed prefixes such as `notes:`, and press **Ctrl + P** to pin a result. Exact matches appear ahead of approximate matches. Open Search with an empty query to see waiting agents, pins, and recent projects. [Search manual](../manual/12-search.md)
+- **First run lets you try Hytte.** Preview a sample build result, try the Shelf, or start a timer. You can opt in to **Win + Alt + H** for Search. **Setup health** in Settings and Search checks terminal hooks, supported coding agents, and installed pane packs. [Getting started](../manual/01-install.md)
+- **Shelf shortcuts.** Drop supported images from Edge or Chrome when the page supplies the image data. Choose **Keep** on a screenshot to stop its expiry, or **Open folder** on a completed batch export. [Shelf manual](../manual/05-shelf.md)
+- **Less clutter in everyday controls.** Inbox places live requests under **Needs you**, and Presentation mode is available from Search and the tray. Timer can save presets directly. Find Projects through Search, and use the adjusted volume and brightness controls on Home. [The pill](../manual/02-the-pill.md)
+- **Update cleanup.** Hytte removes legacy `hytte.exe.old` backups and retries deletion of completed update backups on startup. An update awaiting startup confirmation keeps its rollback copy. [Updates](15-updates.md)
+
+For contributors, `render/search.rs` owns matching and ranking, `window/win/dnd.rs` handles browser drops, and `update.rs` retires backups after the startup handoff.
+
 ## 1.12.1
 
 - **Notification rules.** Choose **Interrupt**, **Inbox**, or **Mute** by event. Presentation mode sends ordinary interruptions to Inbox. Approvals and timer alarms stay available.

@@ -223,17 +223,38 @@ impl Ui {
                     }
                 }
             }
+            Action::InboxLiveTask(id, started, action) => {
+                if self
+                    .model
+                    .inbox_task(&id)
+                    .is_some_and(|task| task.started == started)
+                {
+                    if action == crate::ui_state::InboxTaskAction::Terminal {
+                        self.run_action(hwnd, Action::InboxTerminal(id, started));
+                    } else {
+                        self.run_action(hwnd, Action::InboxTask(id, action));
+                    }
+                    return;
+                }
+            }
             Action::InboxTerminal(id, started) => {
                 if self
                     .model
                     .inbox_task(&id)
                     .is_some_and(|task| task.started == started)
                 {
-                    self.run_action(
-                        hwnd,
-                        Action::InboxTask(id, crate::ui_state::InboxTaskAction::Terminal),
-                    );
-                    return;
+                    let window = self
+                        .model
+                        .inbox_task(&id)
+                        .and_then(|task| task.pid)
+                        .and_then(crate::proc::terminal_window_for);
+                    if let Some(window) = window {
+                        crate::proc::focus_window(window);
+                        let _ = self.tabs.send(crate::tabs::Cmd::Select(id));
+                    } else {
+                        let now = Instant::now();
+                        self.model.interrupt(Chip::new("Terminal closed", now), now);
+                    }
                 }
             }
             Action::InboxFile(path, shelve) => {
@@ -270,6 +291,18 @@ impl Ui {
                     .saturating_add_signed(by as isize * page as isize)
                     .min(count.saturating_sub(1));
             }
+            Action::SearchFilter(filter) => {
+                let (_, query) = crate::render::search::split_filter(self.model.search_edit.text());
+                let input = if filter.is_empty() {
+                    query.to_owned()
+                } else {
+                    format!("{filter}: {query}")
+                };
+                self.model.search_edit = crate::textedit::TextEdit::new(96);
+                self.model.search_edit.insert(&input);
+                self.model.search_selected = 0;
+                self.begin_typing(hwnd, crate::ui_state::Field::Search);
+            }
             Action::SearchShelf(id) => {
                 self.model.browsed_pane = Some(Panel::Shelf);
                 self.select_panel(Panel::Shelf);
@@ -281,14 +314,17 @@ impl Ui {
             }
             Action::SearchInbox(key) => {
                 self.run_action(hwnd, Action::OpenInbox(false));
-                let index = self.model.inbox.outcomes().position(|row| row.key == key);
+                let index = self
+                    .model
+                    .inbox_rows()
+                    .position(|row| row.outcome.is_some_and(|outcome| outcome.key == key));
                 if let Some(index) = index {
                     let page = crate::ui_state::INBOX_PAGE;
-                    self.model.inbox.first =
-                        (index + self.model.waiting_agents().count()) / page * page;
+                    self.model.inbox.first = index / page * page;
                 }
             }
             Action::SearchSettings(query) => crate::settings_win::open_filtered(&self.cfg, &query),
+            Action::SetupHealth => crate::settings_win::open_health(&self.cfg),
             Action::OpenSearch => {
                 self.toggle_search(hwnd);
                 return;
@@ -302,17 +338,70 @@ impl Ui {
                     self.start_timer(crate::timer::TimerKind::Focus, minutes);
                 }
             }
+            Action::SearchScript(name, pack) => {
+                if let Some(index) = self
+                    .model
+                    .scripts
+                    .iter()
+                    .position(|script| script.name == name && script.pack == pack)
+                {
+                    self.run_action(hwnd, Action::BrowsePane(Panel::Script(index as u8)));
+                    return;
+                }
+            }
+            Action::SearchFocusPreset(name) => {
+                if let Some(&minutes) = self.cfg.timer.presets.get(&name) {
+                    self.run_action(hwnd, Action::SearchFocus(minutes));
+                    return;
+                }
+            }
+            Action::SearchAgent(id, started) => {
+                if let Some(task) = self
+                    .model
+                    .inbox_task(&id)
+                    .filter(|task| task.started == started && task.is_agent() && task.needs_input())
+                {
+                    if task.pid.is_some() {
+                        self.run_action(hwnd, Action::InboxTerminal(id, started));
+                    } else {
+                        let panel = self.model.agent_panel();
+                        self.select_panel(panel);
+                        self.hover = true;
+                        self.after_model_change(hwnd);
+                    }
+                    return;
+                }
+            }
+            Action::Presentation(enabled) => {
+                match crate::config::set(
+                    "notifications.presentation",
+                    crate::config::Val::B(enabled),
+                ) {
+                    Ok(Some(cfg)) => self.apply_config(cfg),
+                    _ => self.model.interrupt(
+                        Chip::new("Could not save Presentation mode", Instant::now()),
+                        Instant::now(),
+                    ),
+                }
+            }
             Action::EditFocusPreset(name, minutes) => {
                 let mut presets = self.cfg.timer.presets.clone();
+                let folded_name = name.to_lowercase();
                 let previous = presets
                     .keys()
-                    .find(|existing| existing.eq_ignore_ascii_case(&name))
+                    .find(|existing| existing.to_lowercase() == folded_name)
                     .cloned();
                 if let Some(key) = previous {
                     presets.remove(&key);
                 }
                 if let Some(minutes) = minutes {
                     if presets.len() >= 12 {
+                        let now = Instant::now();
+                        self.model.interrupt(
+                            Chip::new("12 presets saved. Remove one in Search to make room.", now),
+                            now,
+                        );
+                        self.after_model_change(hwnd);
                         return;
                     }
                     presets.insert(name, minutes);
@@ -338,6 +427,15 @@ impl Ui {
             }
             Action::Projects(root) => {
                 self.select_panel(Panel::Projects);
+                if let Some(key) = root.as_ref().filter(|key| {
+                    self.model.projects().contains_key(key.as_str())
+                        && self.model.project_store.recent.first() != Some(*key)
+                }) {
+                    self.update_project_store(|store| {
+                        store.touch_recent(key);
+                        true
+                    });
+                }
                 self.model.project_selected = root;
                 self.model.project_picking = false;
                 self.model.project_first = 0;
@@ -359,7 +457,7 @@ impl Ui {
                         .unwrap_or_else(|| picked.into_owned());
                     if self.update_project_store(|store| store.create_project(&key)) {
                         self.select_panel(Panel::Projects);
-                        self.model.project_selected = Some(key);
+                        self.run_action(hwnd, Action::Projects(Some(key)));
                         self.model.project_picking = false;
                         self.model.project_first = 0;
                         self.hover = true;
@@ -441,14 +539,27 @@ impl Ui {
                 }
             }
             Action::SearchPin(shortcut) => {
+                let rows = crate::render::search::results(&self.model);
+                let selected = rows
+                    .into_iter()
+                    .nth(self.model.search_selected)
+                    .map(|row| row.action);
                 self.update_project_store(|store| {
-                    if let Some(i) = store.shortcuts.iter().position(|&key| key == shortcut) {
+                    if let Some(i) = store.shortcuts.iter().position(|key| key == &shortcut) {
                         store.shortcuts.remove(i);
                     } else {
                         store.shortcuts.push(shortcut);
                     }
                     true
                 });
+                if let Some(action) = selected {
+                    if let Some(index) = crate::render::search::results(&self.model)
+                        .iter()
+                        .position(|row| row.action == action)
+                    {
+                        self.model.search_selected = index;
+                    }
+                }
             }
             Action::OpenLivePort(port, pid) => {
                 if self
@@ -549,6 +660,51 @@ impl Ui {
                 self.model.timer_min = crate::timer::nudge(self.model.timer_min, d);
             }
             Action::TimerMinutes(m) => self.model.timer_min = m,
+            Action::NamePreset => {
+                self.model.preset_edit = Some(crate::textedit::TextEdit::new(40));
+                self.model.preset_problem = None;
+                self.model.preset_replace = None;
+                self.begin_typing(hwnd, crate::ui_state::Field::Preset);
+            }
+            Action::CancelPreset => {
+                self.end_keyboard(true);
+                self.model.preset_edit = None;
+            }
+            Action::SavePreset => {
+                let Some(edit) = self.model.preset_edit.as_ref() else {
+                    return;
+                };
+                let name = edit.text().trim().to_owned();
+                let mut presets = self.cfg.timer.presets.clone();
+                let existing = presets
+                    .keys()
+                    .find(|key| key.to_lowercase() == name.to_lowercase())
+                    .cloned();
+                self.model.preset_problem = if name.is_empty() {
+                    Some("Enter a preset name")
+                } else if existing.is_some() && self.model.preset_replace.as_ref() != Some(&name) {
+                    self.model.preset_replace = Some(name);
+                    Some("A preset with this name already exists")
+                } else if existing.is_none() && presets.len() >= 12 {
+                    Some("12 presets saved. Remove one in Search to make room.")
+                } else {
+                    if let Some(existing) = existing {
+                        presets.remove(&existing);
+                    }
+                    presets.insert(name, self.model.timer_min.clamp(1, 180));
+                    if let Ok(Some(cfg)) = crate::config::set_focus_presets(&presets) {
+                        self.apply_config(cfg);
+                        self.end_keyboard(true);
+                        self.model.preset_edit = None;
+                        let now = Instant::now();
+                        self.model
+                            .interrupt(Chip::new("Focus preset saved", now), now);
+                        None
+                    } else {
+                        Some("Could not save preset. Try again.")
+                    }
+                };
+            }
             Action::TimerStart(k) => self.start_timer(k, self.model.timer_min),
             Action::TimerBreak(m) => self.start_timer(crate::timer::TimerKind::Break, m),
             Action::TimerAdd(m) => {
@@ -598,7 +754,12 @@ impl Ui {
                 self.model.lyric_state = crate::ui_state::LyricState::Idle;
             }
             Action::TimerDismiss => self.model.timer_done = None,
-            Action::TimerClose => self.model.timer_panel = false,
+            Action::TimerClose => {
+                self.model.timer_panel = false;
+                if self.model.preset_edit.take().is_some() {
+                    self.end_keyboard(true);
+                }
+            }
             Action::Pin => {
                 self.model.pinned = !self.model.pinned;
                 // Unpinned with the pointer already away: let it close as usual.
@@ -782,7 +943,7 @@ impl Ui {
                         std::thread::spawn(move || {
                             crate::proc::eco_thread();
                             let result = crate::convert::batch(op, &paths, &dir);
-                            push_event(&shared, UiEvent::BatchDone(result));
+                            push_event(&shared, UiEvent::BatchDone(result, dir));
                         });
                     }
                     Ok(None) => {}
@@ -801,6 +962,7 @@ impl Ui {
                     Some(id)
                 };
             }
+            Action::KeepScreenshot(id) => self.keep_screenshot(hwnd, id),
             Action::RemoveShelf(id) => self.remove_shelf(id, false),
             Action::ShelfOp(id, crate::transforms::Conv::Ai(kind)) => {
                 self.ai_action(kind, crate::ui_state::AiSource::File(id));
@@ -881,6 +1043,19 @@ impl Ui {
             ChipAction::RetryNotes => {
                 self.save_notes();
             }
+            ChipAction::BatchFolder(dir) => {
+                if dir.is_dir()
+                    && std::process::Command::new("explorer")
+                        .arg(&dir)
+                        .spawn()
+                        .is_ok()
+                {
+                    return;
+                }
+                if let Some(chip) = self.model.chip.as_mut() {
+                    chip.note = Some("Folder unavailable".into());
+                }
+            }
             ChipAction::BatchDetails => {
                 if let Some(report) = self
                     .model
@@ -914,13 +1089,50 @@ impl Ui {
                 self.model.dismiss_chip();
                 self.welcome = None;
                 crate::welcome::finish();
-                crate::settings_win::open_filtered(&self.cfg, "Open the pill");
+                if self.cfg.general.search_hotkey.is_empty() {
+                    let hwnd = HWND(HWND_ADDR.load(Ordering::Relaxed) as *mut _);
+                    let suggested = crate::welcome::SEARCH_KEY;
+                    let available = self.try_search_hotkey(hwnd, suggested);
+                    let saved = available
+                        && crate::config::set_text("general.search_hotkey", suggested)
+                            .ok()
+                            .flatten()
+                            .map(|cfg| self.apply_config(cfg))
+                            .is_some();
+                    let taken = crate::config::HOTKEYS_TAKEN.load(Ordering::Relaxed)
+                        & (1 << (SEARCH_HOTKEY_ID - 1))
+                        != 0;
+                    if !saved || taken {
+                        crate::settings_win::open_search_hotkey(
+                            &self.cfg,
+                            if taken || !available {
+                                "Win+Alt+H is taken. Choose another shortcut."
+                            } else {
+                                "Could not save the shortcut. Try again in Settings."
+                            },
+                        );
+                    }
+                }
+            }
+            ChipAction::WelcomeTimer => {
+                self.model.dismiss_chip();
+                if self.model.timer.is_none() {
+                    self.start_timer(crate::timer::TimerKind::Plain, 5);
+                }
+                if let Some(welcome) = self.welcome.as_mut() {
+                    welcome.1 = crate::welcome::SHORTCUT;
+                    self.show_welcome(Instant::now());
+                }
             }
             ChipAction::Welcome(step) => {
                 self.model.dismiss_chip();
                 match self.welcome.as_mut() {
                     Some(w) if step < crate::welcome::STEPS => {
                         w.1 = step;
+                        if step == crate::welcome::SHELF && self.model.panes.shelf {
+                            self.model.browsed_pane = Some(Panel::Shelf);
+                            self.select_panel(Panel::Shelf);
+                        }
                         self.show_welcome(Instant::now());
                     }
                     _ => {
@@ -1213,7 +1425,7 @@ impl Ui {
     /// while and comes back on the next hover; only Done or Skip end the tour.
     pub(super) fn show_welcome(&mut self, now: Instant) {
         if let Some((tour, step)) = self.welcome {
-            let hotkey = &self.cfg.general.hotkey;
+            let hotkey = &self.cfg.general.search_hotkey;
             self.model
                 .push_chip(crate::welcome::chip(tour, step, hotkey, now), now);
         }

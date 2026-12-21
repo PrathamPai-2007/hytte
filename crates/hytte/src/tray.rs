@@ -110,6 +110,7 @@ impl Tray {
         multi: bool,
         moved: bool,
         hotkey: &str,
+        presentation: bool,
     ) {
         use windows::core::w;
         use windows::Win32::UI::WindowsAndMessaging::*;
@@ -126,6 +127,7 @@ impl Tray {
                 }
             };
             let _ = AppendMenuW(menu, chk(paused), 10, w!("Pause"));
+            let _ = AppendMenuW(menu, chk(presentation), 22, w!("Presentation mode"));
             let _ = AppendMenuW(menu, chk(autostart), 13, w!("Launch at startup"));
             let _ = AppendMenuW(menu, chk(terminal), 14, w!("Set up terminal integration"));
             let _ = AppendMenuW(menu, chk(agents), 16, w!("Connect AI agents"));

@@ -3,7 +3,7 @@
 //! `hytte run -- <cmd...>` still runs the command even if the daemon is absent.
 
 mod agent;
-mod doctor;
+pub(crate) mod doctor;
 mod grants;
 mod hook;
 mod mcp;

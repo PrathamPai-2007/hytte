@@ -17,7 +17,7 @@ One check at a time (`BUSY`).
 2. **Compare.** `parse` turns `v1.2.3` (optional `v`, optional ignored `-suffix`) into `(1, 2, 3)`, compared numerically; `v1.2` or `latest` is not a version. Not newer than `CARGO_PKG_VERSION` ends the check.
 3. **Offer it.** The release goes into `OFFER` and the pill gets `UiEvent::UpdateOffer { tag, note }`. `Ui::show_update` shows a chip, "Hytte X is available", with the first real line of the release notes (no heading, bullet or "by @user" tail, ≤ 140 chars; `first_note`), and **Update** / **Later**. No message box, no focus change. It waits if another card is up or Hytte is paused or a game is in front, and folds away after 45 s (the next daily check offers again). **Later** (`ChipAction::UpdateLater`) writes the tag to `%APPDATA%\Hytte\update-skip`.
 4. **Verify before execution.** Download the architecture-specific GitHub asset into a staging executable. Match it against the release entry's SHA-256 digest and verify its Authenticode signature. Official builds configured with a signer fingerprint also require that certificate.
-5. **Try the update.** The current executable becomes `.previous.exe` and supervises the new process. The new build acknowledges the expected version after its window and message loop are ready. Only then is the backup retired.
+5. **Try the update.** The current executable becomes `.previous.exe` and supervises the new process. The new build acknowledges the expected version after its window and message loop are ready. When the supervisor clears the pending marker, Hytte retries deleting the backup for up to 30 seconds while Windows releases it. On later starts Hytte also cleans up backups from completed updates, including `hytte.exe.old` from older versions.
 6. **Recover.** If the candidate fails to start in 30 seconds, the supervisor restores the previous build. It keeps the unsuccessful binary as `.failed.exe` and skips that version on automatic checks. If interrupted during installation, the previous executable remains beside the install for manual recovery.
 
 The executable keeps its install path, so autostart, shortcuts, and PATH entries keep working. Update results are logged in `hytte.log`.
@@ -42,6 +42,6 @@ The release workflow ([section 13](13-testing-and-release.md#how-a-release-is-bu
 
 In a debug build, `hytte __update` downloads and verifies a candidate without swapping executables. `HYTTE_UPDATE_API` can point this diagnostic at a fixture with a valid asset digest. The normal install path requires the official release asset URL.
 
-For a startup rollback check, test in an isolated install on Windows. Confirm that a candidate that reaches the window loop retires the backup, and a candidate that exits before acknowledging startup restores the previous exe.
+For a startup rollback check, test in an isolated install on Windows. Confirm that a candidate that reaches the window loop retires the backup, and a candidate that exits before acknowledging startup restores the previous exe. To check cleanup after a restart, place a copy at `hytte.exe.old`, start Hytte normally, and confirm the copy disappears. An `.update-pending` marker should preserve the backup for recovery.
 
 Back to the [index](README.md).

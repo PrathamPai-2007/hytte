@@ -111,6 +111,9 @@ impl Model {
         };
         let chips = self.chips_of(&it.path);
         let mut labels: Vec<&str> = chips.iter().map(|c| c.0).collect();
+        if self.screenshot_expiry && self.expiring_shots.contains(&it.id) {
+            labels.insert(0, "Keep");
+        }
         labels.push(if it.owned {
             "Delete shelf copy"
         } else {

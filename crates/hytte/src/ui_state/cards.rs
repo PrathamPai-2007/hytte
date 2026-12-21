@@ -10,8 +10,10 @@ pub enum ChipAction {
     RetryInbox,
     UndoShelf(u64),
     WelcomeHotkeys,
+    WelcomeTimer,
     SetReminder(u64, Option<u32>),
     BatchDetails,
+    BatchFolder(PathBuf),
     /// Open a link (a meeting, a page).
     OpenUrl(String),
     /// Put a file on the shelf.

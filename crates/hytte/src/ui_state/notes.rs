@@ -11,6 +11,7 @@ pub enum Field {
     /// The Ask pane's question.
     Ask,
     Search,
+    Preset,
 }
 
 /// Rows of notes or to-dos shown before the list scrolls.
@@ -38,6 +39,7 @@ impl Model {
             Field::Place => &mut self.place_edit,
             Field::Ask => &mut self.ask_edit,
             Field::Search => &mut self.search_edit,
+            Field::Preset => self.preset_edit.as_mut().expect("preset field is open"),
         }
     }
 
@@ -48,6 +50,7 @@ impl Model {
             Field::Place => &self.place_edit,
             Field::Ask => &self.ask_edit,
             Field::Search => &self.search_edit,
+            Field::Preset => self.preset_edit.as_ref().expect("preset field is open"),
         }
     }
 
@@ -58,7 +61,7 @@ impl Model {
         let kind = match f {
             Field::Note => Kind::Note,
             Field::Todo => Kind::Todo,
-            Field::Place | Field::Ask | Field::Search => return false,
+            Field::Place | Field::Ask | Field::Search | Field::Preset => return false,
         };
         let text = self.edit_ref(f).text().to_string();
         let now = crate::timer::now_ms();

@@ -31,7 +31,8 @@ Everything Hytte writes is under the current user's profile; nothing is system-w
 | `HKCU\Environment`, value `Path` | `setup::ensure_on_path` | The Hytte folder, appended once (`add_to_path`). |
 | PowerShell profiles, `~/.bashrc` | `setup::setup_shells` | Only on **Set up terminal integration** / `hytte setup`: a block between `# >>> hytte >>>` and `# <<< hytte <<<`. A pre-1.0 block (which ran `notch`) is rewritten at startup (`migrate_profiles`). |
 | Agent files: `~/.claude/settings.json`, `~/.codex/hooks.json`, `~/.config/opencode/plugins/hytte.js`, `~/.gemini/settings.json`, `~/.gemini/config/hooks.json`, `~/.cursor/hooks.json` | `agents::connect` | Only on **Connect AI agents** / `hytte setup agents`: Hytte's hooks merged in, the original saved once as `<file>.hytte-backup`; `agents::repair` re-points them if Hytte moved ([section 5](05-cli.md#hytte-setup-agents---undo-agentsrs)). |
-| `hytte.exe.new`, `hytte.exe.old` | `update.rs` | Only during an update; `.old` is deleted at the next start. |
+| `hytte.downloading.exe`, `hytte.previous.exe`, `hytte.update-pending`, `hytte.update-ready` | `update.rs` | Update staging, rollback backup, and startup handoff. Hytte retires the backup after the pending marker clears. |
+| `hytte.exe.old` | `update.rs` | Backup from older versions. Hytte retries deleting it at startup after the update completes. |
 | `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Hytte.lnk` | `config::ensure_start_menu` | Start Menu shortcut, rewritten every launch so it heals if the exe moves. |
 
 `config::data_dir()` (the folder of `config.toml`) is the base for every Hytte file; without `APPDATA` it falls back to the current directory.

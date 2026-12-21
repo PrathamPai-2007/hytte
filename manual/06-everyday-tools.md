@@ -4,7 +4,7 @@
 
 <img src="../docs/img/home.png" alt="The Home pane" width="300">
 
-The Home pane has four compact quick controls: **Mic**, **Awake**, **Timer** and **Search**. Volume and brightness controls sit below, with **Inbox**, **Projects** and **Settings** along the bottom. Inbox and Projects dim and become unavailable while empty; they become clickable as soon as content is available. Inbox and Projects have a **Back** button. Search returns to the pane you opened it from.
+The Home pane has four compact quick controls: **Mic**, **Awake**, **Timer** and **Search**. Volume and brightness sit below, with **Inbox** and **Settings** along the bottom. Inbox opens when there is activity to review. Use [Search](12-search.md) to find a project by name or choose **Open projects**. Search returns to the pane you opened it from.
 
 | Control | Does |
 |---|---|
@@ -33,6 +33,8 @@ The Music pane controls whatever is playing, as long as the player reports itsel
 While the pill is closed, the timer burns down as a thin fuse along it (a focus session shows a quieter line, see [Focus mode](#focus-mode)). Click the ring to pause. A timer survives a restart.
 
 When it ends, an alarm rings for up to two minutes. Choose **Stop alarm** or **+5 min**. After a focus session, Hytte offers your break: 5 minutes, with a 15-minute long break every second round. You can change these in [Settings](07-settings.md).
+
+To save a named focus preset, set the minutes in Timer and choose **Save as preset**. Enter a name and choose **Save preset**. Find it later by name in Search, where you can also pin it.
 
 ## Lyrics and the sleep timer
 

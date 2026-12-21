@@ -671,6 +671,8 @@ fn settings_window_snapshots() {
             toast: None,
             query: "",
             packs: None,
+            health: None,
+            health_busy: false,
             capture: None,
         };
         let mut hits = vec![];
@@ -703,6 +705,8 @@ fn settings_window_snapshots() {
         toast: Some(("In config.toml, under [general], set quiet_hours to your times as \"HH:MM-HH:MM\" (24-hour clock, may wrap past midnight), for example \"22:30-06:00\". Save the file and it applies.", 1.0)),
         query: "",
             packs: None,
+            health: None,
+            health_busy: false,
         capture: None,
     };
     let mut hits = vec![];
@@ -748,6 +752,8 @@ fn settings_window_snapshots() {
         unsaved: false,
         query: "hotkey",
         packs: None,
+        health: None,
+        health_busy: false,
         capture: Some("general.monitor_hotkey"),
         ..view
     };
@@ -790,6 +796,8 @@ fn settings_window_snapshots() {
             toast: None,
             query,
             packs: None,
+            health: None,
+            health_busy: false,
             capture: None,
         };
         let mut hits = vec![];
@@ -1718,6 +1726,20 @@ fn workflow_snapshots() {
         Scene::ExpProjects,
         false,
     );
+    let project = r"C:\work\Example workspace";
+    m.project_store.create_project(project);
+    m.project_selected = Some(project.into());
+    assert_eq!(m.panel(), Panel::Projects);
+    assert!(!m.panels().contains(&Panel::Projects));
+    shoot(
+        &mut r,
+        &dir,
+        "workflow-project-detail",
+        &m,
+        Scene::ExpProjects,
+        false,
+    );
+    m.project_selected = None;
     m.selected = Some(Panel::Home);
     m.download_outcome(
         "screenshots.zip",
@@ -1782,6 +1804,24 @@ fn workflow_snapshots() {
                 light,
             );
         }
+        m.selected = Some(Panel::Search);
+        m.typing = Some(crate::ui_state::Field::Search);
+        for (name, query) in [
+            ("filtered", "projects: htyte"),
+            ("no-matches", "notes: zzzzzz"),
+        ] {
+            m.search_edit = crate::textedit::TextEdit::with_text(query, 96);
+            shoot(
+                &mut r,
+                &dir,
+                &format!("workflow-search-{name}-{variant}"),
+                &m,
+                Scene::ExpSearch,
+                light,
+            );
+        }
+        m.typing = None;
+        m.search_edit = crate::textedit::TextEdit::new(96);
     }
 }
 
@@ -2014,6 +2054,8 @@ fn script_snapshots() {
         toast: None,
         query: "script",
         packs: None,
+        health: None,
+        health_busy: false,
         capture: None,
     };
     let mut hits = vec![];
@@ -2122,7 +2164,65 @@ fn accent_and_hint_snapshots() {
     contact_sheet(&dir);
 }
 
-/// The welcome tour: all six cards (the intro's last one with and without a hotkey).
+/// Layouts whose buttons and paging must fit within the pill.
+#[test]
+#[ignore]
+fn quality_of_life_snapshots() {
+    let dir = std::path::PathBuf::from(std::env::var("HYTTE_SNAP_DIR").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut renderer = Renderer::offscreen(snap_scale()).unwrap();
+    let now = Instant::now();
+    let mut m = model();
+    m.timer_min = 25;
+    shoot(
+        &mut renderer,
+        &dir,
+        "qol-timer-setup",
+        &m,
+        Scene::ExpTimer,
+        false,
+    );
+    m.preset_edit = Some(crate::textedit::TextEdit::with_text("Writing", 40));
+    m.preset_replace = Some("Writing".into());
+    m.preset_problem = Some("A preset with this name already exists");
+    shoot(
+        &mut renderer,
+        &dir,
+        "qol-preset-replace",
+        &m,
+        Scene::ExpTimer,
+        false,
+    );
+
+    m.keyboard = true;
+    for key in ["current", "site", "notes", "tools"] {
+        m.project_store.create_project(key);
+        m.project_store.touch_recent(key);
+    }
+    shoot(
+        &mut renderer,
+        &dir,
+        "qol-search",
+        &m,
+        Scene::ExpSearch,
+        false,
+    );
+
+    for i in 0..5 {
+        let name = format!("download-{i}.png");
+        m.download_outcome(&name, std::path::Path::new(&name), now);
+    }
+    shoot(
+        &mut renderer,
+        &dir,
+        "qol-inbox-paging",
+        &m,
+        Scene::ExpInbox,
+        false,
+    );
+}
+
+/// First-run actions and the Search shortcut offer, in both themes.
 #[test]
 #[ignore]
 fn welcome_snapshots() {
@@ -2143,7 +2243,7 @@ fn welcome_snapshots() {
         }
         let mut m = model();
         m.chip = Some(chip(Tour::Intro, STEPS - 1, "Ctrl+Alt+F9", now));
-        let name = format!("welcome-intro-3-hotkey{sfx}");
+        let name = format!("welcome-intro-4-hotkey{sfx}");
         shoot(&mut r, &dir, &name, &m, Scene::ExpChip, light);
     }
     contact_sheet(&dir);

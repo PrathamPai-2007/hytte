@@ -1,6 +1,130 @@
 //! Drag and drop: the shelf as a drop target, dragging items out.
 
 use super::*;
+use windows::core::w;
+use windows::Win32::System::Com::{STGMEDIUM, TYMED_ISTREAM};
+use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
+use windows::Win32::System::Memory::GlobalSize;
+use windows::Win32::UI::Shell::FILEGROUPDESCRIPTORW;
+
+const SAVE_FIRST: &str = "Could not import image. Save it in the browser first.";
+
+struct DropMedium(STGMEDIUM);
+
+impl Drop for DropMedium {
+    fn drop(&mut self) {
+        unsafe { ReleaseStgMedium(&mut self.0) }
+    }
+}
+
+impl DropMedium {
+    fn global<T>(&self, read: impl FnOnce(&[u8]) -> T) -> Option<T> {
+        if self.0.tymed != TYMED_HGLOBAL.0 as u32 {
+            return None;
+        }
+        unsafe {
+            let handle = self.0.u.hGlobal;
+            let size = GlobalSize(handle);
+            let ptr = GlobalLock(handle).cast::<u8>();
+            if ptr.is_null() || size > isize::MAX as usize {
+                if !ptr.is_null() {
+                    let _ = GlobalUnlock(handle);
+                }
+                return None;
+            }
+            let result = read(std::slice::from_raw_parts(ptr, size));
+            let _ = GlobalUnlock(handle);
+            Some(result)
+        }
+    }
+}
+
+fn image_formats(data: &IDataObject) -> (FORMATETC, FORMATETC) {
+    let (descriptor, contents) = unsafe {
+        (
+            RegisterClipboardFormatW(w!("FileGroupDescriptorW")),
+            RegisterClipboardFormatW(w!("FileContents")),
+        )
+    };
+    let mut contents = query(data, contents as u16);
+    contents.lindex = 0;
+    contents.tymed |= TYMED_ISTREAM.0 as u32;
+    (query(data, descriptor as u16), contents)
+}
+
+fn has_browser_image(data: &IDataObject) -> bool {
+    let (descriptor, contents) = image_formats(data);
+    unsafe {
+        descriptor.cfFormat != 0
+            && contents.cfFormat != 0
+            && data.QueryGetData(&query(data, CF_HDROP)).is_err()
+            && data.QueryGetData(&descriptor).is_ok()
+            && data.QueryGetData(&contents).is_ok()
+    }
+}
+
+fn browser_image(data: &IDataObject) -> Result<Option<(String, Vec<u8>)>, &'static str> {
+    let (descriptor, contents) = image_formats(data);
+    let medium = DropMedium(unsafe { data.GetData(&descriptor) }.map_err(|_| SAVE_FIRST)?);
+    let name = medium
+        .global(|bytes| {
+            if bytes.len() < std::mem::size_of::<FILEGROUPDESCRIPTORW>() {
+                return None;
+            }
+            let item = unsafe {
+                bytes
+                    .as_ptr()
+                    .cast::<FILEGROUPDESCRIPTORW>()
+                    .read_unaligned()
+            };
+            if item.cItems != 1 {
+                return None;
+            }
+            let name = item.fgd[0].cFileName;
+            let end = name.iter().position(|&unit| unit == 0)?;
+            Some(String::from_utf16_lossy(&name[..end]))
+        })
+        .flatten()
+        .ok_or(SAVE_FIRST)?;
+    // Chromium advertises a virtual .url for ordinary links. Keep the existing text path.
+    if name.to_ascii_lowercase().ends_with(".url") {
+        return Ok(None);
+    }
+    let medium = DropMedium(unsafe { data.GetData(&contents) }.map_err(|_| SAVE_FIRST)?);
+    let max = crate::shelf::BROWSER_IMAGE_LIMIT;
+    let oversized = "Browser image exceeds 16 MB";
+    let bytes = if medium.0.tymed == TYMED_ISTREAM.0 as u32 {
+        let stream = unsafe { &*medium.0.u.pstm }.as_ref().ok_or(SAVE_FIRST)?;
+        let mut buf = [0u8; 64 * 1024];
+        let mut bytes = Vec::new();
+        loop {
+            let want = (max + 1 - bytes.len()).min(buf.len());
+            let mut got = 0u32;
+            unsafe { stream.Read(buf.as_mut_ptr().cast(), want as u32, Some(&mut got)) }
+                .ok()
+                .map_err(|_| SAVE_FIRST)?;
+            if got == 0 {
+                break;
+            }
+            if got as usize > want || bytes.len() + got as usize > max {
+                return Err(oversized);
+            }
+            bytes.extend_from_slice(&buf[..got as usize]);
+        }
+        bytes
+    } else {
+        medium
+            .global(|bytes| {
+                if bytes.len() > max {
+                    Err(oversized)
+                } else {
+                    Ok(bytes.to_vec())
+                }
+            })
+            .ok_or(SAVE_FIRST)??
+    };
+    Ok(Some((name, bytes)))
+}
 
 // ------------------------------------------------------------ drop target
 
@@ -108,7 +232,8 @@ impl IDropTarget_Impl for Target_Impl {
     ) -> windows::core::Result<()> {
         *self.shared.drop_targets.lock().unwrap() = [None; 2];
         self.hovered.set(None);
-        let supported = data.as_ref().filter(|d| accepts(d));
+        let virtual_file = data.as_ref().is_some_and(has_browser_image);
+        let supported = data.as_ref().filter(|d| !virtual_file && accepts(d));
         let payload = supported
             .map(|d| extract(d, 2301))
             .filter(|job| !job.paths.is_empty() || job.text.is_some())
@@ -116,7 +241,7 @@ impl IDropTarget_Impl for Target_Impl {
                 let kind = job.kind();
                 (job, kind)
             });
-        let ok = supported.is_some();
+        let ok = virtual_file || supported.is_some();
         unsafe {
             if !effect.is_null() {
                 *effect = if ok { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
@@ -164,6 +289,36 @@ impl IDropTarget_Impl for Target_Impl {
         pt: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
+        if let Some(data) = data.as_ref().filter(|d| has_browser_image(d)) {
+            match browser_image(data) {
+                Ok(Some((name, bytes))) => {
+                    unsafe {
+                        if !effect.is_null() {
+                            *effect = DROPEFFECT_COPY;
+                        }
+                    }
+                    self.DragLeave()?;
+                    let shared = self.shared.clone();
+                    std::thread::spawn(move || {
+                        crate::proc::eco_thread();
+                        let result = crate::shelf::stage_browser_image(&bytes, &name);
+                        push_event(&shared, UiEvent::BrowserImage(result));
+                    });
+                    return Ok(());
+                }
+                Ok(None) => {} // A normal browser link can still be shelved as text.
+                Err(error) => {
+                    unsafe {
+                        if !effect.is_null() {
+                            *effect = DROPEFFECT_NONE;
+                        }
+                    }
+                    self.DragLeave()?;
+                    push_event(&self.shared, UiEvent::BrowserImage(Err(error.into())));
+                    return Ok(());
+                }
+            }
+        }
         let payload = self.payload.take().or_else(|| {
             let data = data.as_ref().filter(|d| accepts(d))?;
             let job = extract(data, 4 * 1024 * 1024);

@@ -46,9 +46,13 @@ The **Hotkeys** section sets four key combinations that work from any app: **Ope
 
 <img src="../docs/img/settings-window.png" alt="The settings window" width="560">
 
+## Setup health
+
+Open **General → Setup health**, or search Settings for it. Hytte checks terminal hooks, supported coding agents, and installed pane packs. The report gives a next step for each problem. Choose **Recheck setup health** after making changes.
+
 ## Notification rules
 
-Under **Alerts and reminders → Notification rules**, choose **Interrupt**, **Inbox**, or **Mute** for task results, downloads, resource warnings, meetings, and to-do reminders. **Presentation mode** routes ordinary interruptions to Inbox. Coding-agent approvals and running timer alarms still appear.
+Under **Alerts and reminders → Notification rules**, choose **Interrupt**, **Inbox**, or **Mute** for task results, downloads, resource warnings, meetings, and to-do reminders. **Presentation mode** routes ordinary interruptions to Inbox. Coding-agent approvals and running timer alarms still appear. You can also toggle Presentation mode from the tray or Search Hytte.
 
 ## Backup and restore
 

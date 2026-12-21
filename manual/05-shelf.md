@@ -12,11 +12,11 @@ The shelf holds up to 12 items and keeps them after a restart. A tile points at 
 
 When you drag a supported image or a short text snippet, the pill offers actions while you hover over it. **Keep** shelves the original. **Read text**, **Copy as Markdown**, and **Decode** copy their result. **QR code** puts a generated image on the Shelf, ready to drag out.
 
-Images dragged straight from a browser aren't supported yet, so save them first. Dropping only works on the monitor the pill is on.
+Drag a PNG, JPEG, WebP, or BMP directly from Edge or Chrome when the browser supplies the image data. Hytte keeps its own copy of images up to 16 MB. If a site only supplies a link or the image cannot be imported, save it in the browser first. Dropping works on the monitor the pill is on.
 
 ## Screenshots
 
-With screenshot capture enabled, a Win+Shift+S screenshot lands on the shelf. The default retention is one minute. **Remove screenshots after** in Settings changes the timer or keeps screenshots on the shelf. When a screenshot expires, use **Undo** to put it back or find Hytte's copy in the recovery folder.
+With screenshot capture enabled, a Win+Shift+S screenshot lands on the shelf. The default retention is one minute. **Remove screenshots after** in Settings changes the timer or keeps screenshots on the shelf. To keep one screenshot without changing the timer for others, select its tile and choose **Keep**. When a screenshot expires, use **Undo** to put it back or find Hytte's copy in the recovery folder.
 
 ## Files you copy
 
@@ -30,7 +30,7 @@ With [Ask](09-ask.md) on, hover a clip and click the **✦** to Explain, Summari
 
 ## Batch exports
 
-Choose **Select images** in the Shelf and click the tiles you want. Pick **Combine PDF**, a longest-edge resize size, or a per-image compression limit. Hytte asks where to save the results. PDF pages follow Shelf order, and Hytte chooses unused output names. The result card shows the destination. Use **Details** to see each file's result or **Copy** to take the report with you.
+Choose **Select images** in the Shelf and click the tiles you want. Pick **Combine PDF**, a longest-edge resize size, or a per-image compression limit. Hytte asks where to save the results. PDF pages follow Shelf order, and Hytte chooses unused output names. The result card shows the destination. After an export writes any files, choose **Open folder** to go there. Use **Details** to see each file's result or **Copy** to take the report with you.
 
 ## File actions
 

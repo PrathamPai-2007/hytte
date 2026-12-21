@@ -1,4 +1,4 @@
-//! Three cards shown automatically on a fresh install and replayable from Settings.
+//! First-run actions, replayable from Settings.
 //! `%APPDATA%\Hytte\welcome` remembers that the tour was finished or skipped.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -43,58 +43,71 @@ pub fn finish() {
     let _ = std::fs::write(marker(), SEEN);
 }
 
-/// Cards in a tour.
-pub const STEPS: usize = 3;
+pub const STEPS: usize = 4;
+pub const SHELF: usize = 2;
+pub const SHORTCUT: usize = 3;
+pub const SEARCH_KEY: &str = "Win+Alt+H";
 
-/// The words of card `step` (0-based): title and one line. `hotkey`: the keyboard-mode chord,
-/// mentioned where it helps when one is set. Each line fits the card without being cut.
-pub fn card(tour: Tour, step: usize, hotkey: &str) -> (String, String) {
-    let n = format!("{} of {STEPS}", step + 1);
-    let (title, body): (&str, String) = match (tour, step) {
-        (Tour::Intro, 0) => (
-            "Welcome to Hytte",
-            "A small pill at the top of your screen.".into(),
-        ),
-        (Tour::Intro, 1) => (
-            "What it does",
-            "Keeps your tasks, music, timers and files close.".into(),
-        ),
-        (Tour::Intro, _) => (
-            "Open it",
-            match hotkey.trim() {
-                "" => "Point at the pill. Right-click it for a timer.".into(),
-                k => format!("Point at the pill, or press {k}."),
-            },
-        ),
-    };
-    (format!("{title}  ·  {n}"), body)
-}
-
-/// Card `step` as a chip: the words, **Next** and **Skip** (the last card: **Done**). It
-/// stays two minutes; unanswered, it comes back on the next hover.
+/// The sample uses an ordinary result chip without recording a task or Inbox outcome.
 pub fn chip(
-    tour: Tour,
+    _tour: Tour,
     step: usize,
     hotkey: &str,
     now: std::time::Instant,
 ) -> crate::ui_state::Chip {
     use crate::ui_state::{Chip, ChipAction, Tone};
-    let (title, body) = card(tour, step, hotkey);
-    let mut c = Chip::new(format!("{title}\n{body}"), now);
-    c.tone = Tone::Info;
-    c.hold = std::time::Duration::from_secs(120);
-    let last = step + 1 == STEPS;
-    c.extra = vec![(
-        if last { "Done" } else { "Next" }.into(),
-        ChipAction::Welcome(step + 1),
-    )];
-    if !last {
-        c.extra.push(("Skip".into(), ChipAction::WelcomeSkip));
-    } else if hotkey.trim().is_empty() {
-        c.extra
-            .insert(0, ("Set shortcut".into(), ChipAction::WelcomeHotkeys));
-    }
-    c
+    let (text, tone, extra): (&str, Tone, Vec<(&str, ChipAction)>) = match step {
+        0 => (
+            "Welcome to Hytte\nChoose something to try.",
+            Tone::Info,
+            vec![
+                ("See demo", ChipAction::Welcome(1)),
+                ("Try Shelf", ChipAction::Welcome(SHELF)),
+                ("Start timer", ChipAction::WelcomeTimer),
+                ("Skip", ChipAction::WelcomeSkip),
+            ],
+        ),
+        1 => (
+            "Sample result · Build finished\nReal task results can go straight to Inbox.",
+            Tone::Done,
+            vec![
+                ("Continue", ChipAction::Welcome(SHORTCUT)),
+                ("Skip", ChipAction::WelcomeSkip),
+            ],
+        ),
+        SHELF => (
+            "Try the Shelf\nDrag a file onto the pill to keep it nearby.",
+            Tone::Info,
+            vec![
+                ("Continue", ChipAction::Welcome(SHORTCUT)),
+                ("Skip", ChipAction::WelcomeSkip),
+            ],
+        ),
+        _ => (
+            if hotkey.is_empty() {
+                "Open Search from anywhere\nUse Win+Alt+H, or open Search from Home."
+            } else {
+                "Search is ready\nUse your shortcut, or open Search from Home."
+            },
+            Tone::Info,
+            if hotkey.is_empty() {
+                vec![
+                    ("Use Win+Alt+H", ChipAction::WelcomeHotkeys),
+                    ("Done", ChipAction::WelcomeSkip),
+                ]
+            } else {
+                vec![("Done", ChipAction::WelcomeSkip)]
+            },
+        ),
+    };
+    let mut chip = Chip::new(text, now);
+    chip.tone = tone;
+    chip.hold = std::time::Duration::from_secs(120);
+    chip.extra = extra
+        .into_iter()
+        .map(|(label, action)| (label.into(), action))
+        .collect();
+    chip
 }
 
 #[cfg(test)]
@@ -120,39 +133,17 @@ mod tests {
     }
 
     #[test]
-    fn every_card_has_words_that_fit() {
-        for tour in [Tour::Intro] {
-            for step in 0..STEPS {
-                for key in ["", "Ctrl+Alt+F9"] {
-                    let (t, b) = card(tour, step, key);
-                    assert!(t.ends_with(&format!("{} of {STEPS}", step + 1)));
-                    // About what one line of the card holds before it is cut with "…".
-                    assert!(b.chars().count() <= 54, "{tour:?} {step}: {b}");
-                    assert!(!b.is_empty());
-                }
-            }
-        }
-        assert!(card(Tour::Intro, 2, "Win+Alt+H").1.contains("Win+Alt+H"));
-    }
-
-    #[test]
-    fn cards_step_on_and_the_last_one_is_done() {
+    fn welcome_offers_an_action_and_only_suggests_an_unset_hotkey() {
         use crate::ui_state::ChipAction;
         let now = std::time::Instant::now();
         let first = chip(Tour::Intro, 0, "", now);
-        let acts: Vec<_> = first.extra.iter().map(|e| (e.0.as_str(), &e.1)).collect();
-        assert_eq!(
-            acts,
-            [
-                ("Next", &ChipAction::Welcome(1)),
-                ("Skip", &ChipAction::WelcomeSkip)
-            ]
-        );
-        let last = chip(Tour::Intro, STEPS - 1, "", now);
-        assert_eq!(
-            last.extra[0],
-            ("Set shortcut".into(), ChipAction::WelcomeHotkeys)
-        );
-        assert_eq!(last.extra[1], ("Done".into(), ChipAction::Welcome(STEPS)));
+        assert!(first
+            .extra
+            .iter()
+            .any(|(_, action)| *action == ChipAction::WelcomeTimer));
+        let last = chip(Tour::Intro, SHORTCUT, "", now);
+        assert_eq!(last.extra[0].1, ChipAction::WelcomeHotkeys);
+        let configured = chip(Tour::Intro, SHORTCUT, "Ctrl+Alt+F9", now);
+        assert_eq!(configured.extra.len(), 1);
     }
 }

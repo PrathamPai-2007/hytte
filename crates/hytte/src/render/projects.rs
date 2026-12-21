@@ -23,12 +23,17 @@ impl Renderer {
         } else {
             title
         };
+        let row_offset = if selected.is_some() && !m.project_picking {
+            32.0
+        } else {
+            0.0
+        };
         self.text(
             title,
             &self.f.title,
             16.0,
             11.0,
-            w - 243.0,
+            w - if selected.is_some() { 90.0 } else { 202.0 },
             25.0,
             self.cc(self.fg(), 1.0),
         );
@@ -43,8 +48,8 @@ impl Renderer {
                 if p.pin.is_some() {
                     self.button(
                         "Attach",
-                        w - 135.0,
-                        12.0,
+                        102.0,
+                        44.0,
                         62.0,
                         24.0,
                         BLUE,
@@ -54,8 +59,8 @@ impl Renderer {
                 let label = if p.pinned { "Unpin" } else { "Pin project" };
                 self.button(
                     label,
-                    w - 221.0,
-                    12.0,
+                    16.0,
+                    44.0,
                     78.0,
                     24.0,
                     self.fg(),
@@ -65,8 +70,8 @@ impl Renderer {
             if p.pin.is_some() && !m.project_picking {
                 self.button(
                     "Remove…",
-                    w - 299.0,
-                    12.0,
+                    w - 88.0,
+                    44.0,
                     72.0,
                     24.0,
                     self.fg(),
@@ -125,7 +130,7 @@ impl Renderer {
                     "No live work or attachments yet",
                     &self.f.small_l,
                     16.0,
-                    62.0,
+                    62.0 + row_offset,
                     w - 32.0,
                     22.0,
                     self.cc(self.fg(), 0.83),
@@ -134,7 +139,7 @@ impl Renderer {
                     "Start work in this folder, or use Attach to add a kept note or Shelf file.",
                     &self.f.small_l,
                     16.0,
-                    84.0,
+                    84.0 + row_offset,
                     w - 32.0,
                     42.0,
                     self.cc(self.fg(), 0.66),
@@ -181,7 +186,7 @@ impl Renderer {
             }
         }
         for (i, row) in rows.iter().skip(first).take(PROJECT_PAGE).enumerate() {
-            let y = 48.0 + i as f32 * 42.0;
+            let y = 48.0 + row_offset + i as f32 * 42.0;
             self.fill_rr(16.0, y, w - 32.0, 38.0, 9.0, self.cc(self.fg(), 0.05));
             let width = w - if row.detach.is_some() { 200.0 } else { 125.0 };
             self.text(
@@ -229,7 +234,7 @@ impl Renderer {
             self.button(
                 "Previous",
                 16.0,
-                225.0,
+                225.0 + row_offset,
                 80.0,
                 24.0,
                 self.fg(),
@@ -240,7 +245,7 @@ impl Renderer {
             self.button(
                 "Next",
                 w - 75.0,
-                225.0,
+                225.0 + row_offset,
                 59.0,
                 24.0,
                 self.fg(),
@@ -252,7 +257,7 @@ impl Renderer {
                 message,
                 &self.f.small_c,
                 98.0,
-                225.0,
+                225.0 + row_offset,
                 w - 175.0,
                 24.0,
                 self.cc(AMBER, 0.96),

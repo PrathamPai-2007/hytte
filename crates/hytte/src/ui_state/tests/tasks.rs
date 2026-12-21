@@ -1,6 +1,37 @@
 use super::*;
 
 #[test]
+fn inbox_uses_one_order_and_ignores_old_task_instances() {
+    let now = Instant::now();
+    let mut m = Model::default();
+    let agent = |event, at| match st("agent", event, at) {
+        TaskUpdate::Upsert(mut task) => {
+            task.source = "agent".into();
+            TaskUpdate::Upsert(task)
+        }
+        update => update,
+    };
+    m.apply_task(agent(TaskEvent::NeedsInput, now), now);
+    m.apply_task(st("build", TaskEvent::Failed, now), now);
+    m.task_outcome("build", now);
+    m.download_outcome("image", std::path::Path::new("image.png"), now);
+    assert_eq!(m.inbox_headers(0, m.inbox_page().1), (true, true));
+    let rows: Vec<_> = m.inbox_rows().collect();
+    assert_eq!(rows[0].task.unwrap().id, "agent");
+    assert_eq!(rows[1].outcome.unwrap().text, "image");
+    assert_eq!(rows[2].task.unwrap().id, "build");
+    m.tasks
+        .iter_mut()
+        .find(|task| task.id == "build")
+        .unwrap()
+        .started += Duration::from_secs(1);
+    assert!(m.inbox_rows().last().unwrap().task.is_none());
+    m.inbox.filter = InboxFilter::Downloads;
+    assert_eq!(m.inbox_count(), 1);
+    assert_eq!(m.inbox_headers(0, 1), (false, false));
+}
+
+#[test]
 fn success_expires_failure_persists() {
     let t0 = Instant::now();
     let mut m = Model::default();

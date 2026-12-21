@@ -58,19 +58,47 @@ impl Ui {
             self.model.peek(Panel::Shelf, now + Duration::from_secs(5));
             self.model.force_until = Some(now + Duration::from_secs(5));
             self.anim.squash();
+            if let Some((_, step)) = self.welcome.as_mut() {
+                if *step == crate::welcome::SHELF {
+                    *step = crate::welcome::SHORTCUT;
+                    if self.model.chip.as_ref().is_some_and(|chip| {
+                        chip.extra.iter().any(|(_, action)| {
+                            *action == ChipAction::Welcome(crate::welcome::SHORTCUT)
+                        })
+                    }) {
+                        self.model.dismiss_chip();
+                    }
+                }
+            }
         }
         n
     }
 
     /// Screenshots expire on a timer that starts when they arrive.
     pub(super) fn track_shot(&mut self, hwnd: HWND, path: std::path::PathBuf, now: Instant) {
-        self.shots.push((path, now));
+        self.shots.push((path.clone(), now));
         self.arm_shots(hwnd);
         let secs = self.cfg.shelf.screenshot_secs;
+        if let Some(item) = self.model.shelf.iter().find(|item| item.path == path) {
+            self.model.expiring_shots.insert(item.id);
+        }
         if secs > 0 {
             let mut chip = Chip::new(format!("Screenshot kept for {secs}s"), now);
             chip.tone = crate::ui_state::Tone::Info;
             self.model.push_chip(chip, now);
+        }
+    }
+
+    pub(super) fn keep_screenshot(&mut self, hwnd: HWND, id: u64) {
+        if let Some(item) = self.model.shelf.iter().find(|item| item.id == id) {
+            if self.model.expiring_shots.remove(&id) {
+                self.shots.retain(|(path, _)| path != &item.path);
+                self.arm_shots(hwnd);
+                let now = Instant::now();
+                self.model.interrupt(Chip::new("Screenshot kept", now), now);
+            }
+        } else if self.shelf_undo.iter().any(|(item, _)| item.id == id) {
+            self.undo_shelf_remove(id);
         }
     }
 
@@ -175,6 +203,7 @@ impl Ui {
             self.model.shelf_sel = None;
         }
         self.shots.retain(|(path, _)| path != &item.path);
+        self.model.expiring_shots.remove(&id);
         if self.shelf_undo.len() == 64 {
             self.shelf_undo.remove(0);
         }

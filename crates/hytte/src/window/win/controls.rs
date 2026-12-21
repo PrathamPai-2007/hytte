@@ -123,6 +123,10 @@ impl Ui {
         self.model.timer = Some(t);
         self.model.timer_done = None;
         self.model.timer_panel = false;
+        self.model.preset_edit = None;
+        if self.model.typing == Some(crate::ui_state::Field::Preset) {
+            self.model.end_typing();
+        }
     }
 
     pub(super) fn select_panel(&mut self, p: Panel) {
@@ -135,6 +139,10 @@ impl Ui {
             _ => 0.0,
         };
         self.model.timer_panel = false;
+        if self.model.typing == Some(crate::ui_state::Field::Preset) {
+            self.model.end_typing();
+        }
+        self.model.preset_edit = None;
         self.model.close_media_extras();
         self.model.selected = Some(p);
         if p == Panel::Inbox {

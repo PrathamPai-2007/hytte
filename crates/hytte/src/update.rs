@@ -257,7 +257,7 @@ pub fn prepare_candidate() -> bool {
 }
 
 #[cfg(windows)]
-pub fn mark_ready() {
+fn mark_ready() {
     if starting_update() {
         if let Ok(exe) = std::env::current_exe() {
             if crate::config::write_atomic(&exe.with_extension("update-ready"), CURRENT).is_ok() {
@@ -353,23 +353,53 @@ pub fn supervise() {
 
 #[cfg(windows)]
 pub fn cleanup_after_start() {
-    if !starting_update() {
-        return;
-    }
     mark_ready();
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
+    if crate::setup::is_scoop_path(&exe.to_string_lossy()) {
+        return;
+    }
     std::thread::spawn(move || {
         let pending = exe.with_extension("update-pending");
         let previous = exe.with_extension("previous.exe");
-        for _ in 0..120 {
-            if !pending.exists() && std::fs::remove_file(&previous).is_ok() {
-                break;
+        let legacy = exe.with_file_name("hytte.exe.old");
+        let mut backups = [Some(previous.as_path()), Some(legacy.as_path())];
+        for attempt in 0..=120 {
+            for backup in &mut backups {
+                let Some(path) = *backup else { continue };
+                match remove_retired_backup(path, &pending) {
+                    Ok(true) => *backup = None,
+                    Err(err) if attempt == 120 => crate::logging::line(&format!(
+                        "update: could not remove backup {}: {err}",
+                        path.display()
+                    )),
+                    _ => {}
+                }
+            }
+            if backups.iter().all(Option::is_none) || attempt == 120 {
+                return;
             }
             std::thread::sleep(Duration::from_millis(250));
         }
     });
+}
+
+/// Returns false while a supervisor may still need its rollback copy.
+#[cfg(windows)]
+fn remove_retired_backup(backup: &Path, pending: &Path) -> std::io::Result<bool> {
+    // Check the backup first. An install creates its pending marker before moving the exe.
+    if !backup.try_exists()? {
+        return Ok(true);
+    }
+    if pending.try_exists()? {
+        return Ok(false);
+    }
+    match std::fs::remove_file(backup) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(err) => Err(err),
+    }
 }
 
 /// `manual`: from the tray, so also report "up to date" and errors, and ignore a skipped version.
@@ -548,6 +578,38 @@ mod tests {
         );
         assert!(!exe.with_extension("update-pending").exists());
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn backup_cleanup_preserves_pending_and_retries_after_a_lock() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let folder =
+            std::env::temp_dir().join(format!("hytte-cleanup-test-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let pending = folder.join("hytte.update-pending");
+        let previous = folder.join("hytte.previous.exe");
+        let legacy = folder.join("hytte.exe.old");
+        for path in [&pending, &previous, &legacy] {
+            std::fs::write(path, b"test").unwrap();
+        }
+        for backup in [&previous, &legacy] {
+            assert!(!remove_retired_backup(backup, &pending).unwrap());
+            assert!(backup.is_file());
+        }
+        std::fs::remove_file(&pending).unwrap();
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&legacy)
+            .unwrap();
+        assert!(remove_retired_backup(&legacy, &pending).is_err());
+        assert!(remove_retired_backup(&previous, &pending).unwrap());
+        drop(lock);
+        assert!(remove_retired_backup(&legacy, &pending).unwrap());
+        assert!(remove_retired_backup(&legacy, &pending).unwrap());
+        std::fs::remove_dir(folder).unwrap();
     }
 
     #[test]

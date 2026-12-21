@@ -95,17 +95,23 @@ pub enum Action {
     CopyInboxError(crate::ui_state::OutcomeKey),
     InboxTask(String, InboxTaskAction),
     InboxTerminal(String, Instant),
+    InboxLiveTask(String, Instant, InboxTaskAction),
     InboxFile(PathBuf, bool),
     DropTarget(crate::transforms::Conv),
     OpenSearch,
     SelectPanel(Panel),
     BrowsePane(Panel),
     SearchPage(i32),
+    SearchFilter(&'static str),
     SearchShelf(u64),
     SearchInbox(crate::ui_state::OutcomeKey),
     SearchSettings(String),
     SearchResult(Box<Action>),
     SearchFocus(u32),
+    SearchFocusPreset(String),
+    SearchScript(String, Option<String>),
+    SearchAgent(String, Instant),
+    Presentation(bool),
     EditFocusPreset(String, Option<u32>),
     SearchMic(bool),
     SearchPin(crate::ui_state::Shortcut),
@@ -115,6 +121,7 @@ pub enum Action {
     ProjectPick(bool),
     ProjectPin(String),
     ProjectRemove(String),
+    SetupHealth,
     ReplayWelcome,
     BackupChoose(Option<bool>),
     RetrySettings,
@@ -141,6 +148,7 @@ pub enum Action {
     DeleteClip(usize),
     ClearClips,
     RemoveShelf(u64),
+    KeepScreenshot(u64),
     /// Run a Drop Vault transform on a shelf item.
     ShelfOp(u64, crate::transforms::Conv),
     ToggleMic,
@@ -179,6 +187,9 @@ pub enum Action {
     TimerNudge(i32),
     /// Set the minutes the timer panel will start with.
     TimerMinutes(u32),
+    NamePreset,
+    SavePreset,
+    CancelPreset,
     TimerStart(crate::timer::TimerKind),
     /// Start a break of this many minutes.
     TimerBreak(u32),
@@ -302,6 +313,8 @@ pub struct SettingsView<'a> {
     /// What was typed in the search field (rows and sections not matching it are hidden).
     pub query: &'a str,
     pub packs: Option<&'a PackBrowser>,
+    pub health: Option<&'a [crate::cli::doctor::Line]>,
+    pub health_busy: bool,
     /// The hotkey setting waiting for a key combination, if any.
     pub capture: Option<&'static str>,
 }
@@ -1045,6 +1058,9 @@ impl Renderer {
         }
         let q = view.query.trim().to_lowercase();
         let show_backup = q.is_empty() || "backup export restore data shelf".contains(&q);
+        let show_health = q.is_empty()
+            || "general setup health terminal agents hooks pane packs diagnostics doctor"
+                .contains(&q);
         let show_welcome = q.is_empty() || "replay welcome tour onboarding first run".contains(&q);
         let show_packs = view.packs.is_some_and(|packs| {
             q.is_empty()
@@ -1076,7 +1092,7 @@ impl Renderer {
             sections.retain(|s| {
                 !s.rows.is_empty()
                     || (s.name == "Panes" && show_packs)
-                    || (s.name == "General" && (show_welcome || show_backup))
+                    || (s.name == "General" && (show_welcome || show_backup || show_health))
             });
         }
         let searching = !q.is_empty();
@@ -1179,12 +1195,14 @@ impl Renderer {
                 let top = y + 24.0 + lift;
                 // What the card shows: its rows (the rare ones only when unfolded or searched
                 // for), a small heading above each group, and the fold line last.
-                enum Item {
+                enum Item<'row> {
                     Head(&'static str),
                     Row(Row),
                     More(usize, bool, bool),
                     Packs,
                     ReplayWelcome,
+                    HealthButton,
+                    HealthLine(&'row crate::cli::doctor::Line),
                     Backup(&'static str, Option<bool>),
                 }
                 let name = sec.name;
@@ -1197,6 +1215,12 @@ impl Renderer {
                 };
                 let changed = sec.rows.iter().any(|r| is_rare(r.key()) && differs(r));
                 let mut items: Vec<Item> = Vec::new();
+                if name == "General" && show_health {
+                    items.push(Item::HealthButton);
+                    if let Some(lines) = view.health {
+                        items.extend(lines.iter().map(Item::HealthLine));
+                    }
+                }
                 let mut last = "";
                 for (row, g) in sec.rows.into_iter().zip(sec.groups) {
                     if is_rare(row.key()) && !open {
@@ -1228,7 +1252,15 @@ impl Renderer {
                     .packs
                     .filter(|_| name == "Panes" && show_packs)
                     .map(|packs| self.pack_rows(packs, &q, cw));
-                let height = |it: &Item| match it {
+                let height = |it: &Item<'_>| match it {
+                    Item::HealthLine(line) => {
+                        let width = cw - 44.0;
+                        24.0 + self.wrapped_h(&line.what, width)
+                            + line
+                                .fix
+                                .as_ref()
+                                .map_or(0.0, |fix| 4.0 + self.wrapped_h(fix, width))
+                    }
                     Item::Head(_) => HEAD_H,
                     Item::Packs => pack_rows
                         .as_ref()
@@ -1254,6 +1286,72 @@ impl Renderer {
                     }
                     let h = height(&item);
                     match item {
+                        Item::HealthButton => {
+                            if view.health_busy {
+                                self.text(
+                                    "Checking setup…",
+                                    &self.f.body,
+                                    22.0,
+                                    ry,
+                                    cw - 44.0,
+                                    h,
+                                    self.cc(fg, 0.85),
+                                );
+                            } else {
+                                let label = if view.health.is_some() {
+                                    "Recheck setup health"
+                                } else {
+                                    "Setup health"
+                                };
+                                self.window_button(
+                                    label,
+                                    Action::SetupHealth,
+                                    "setup-health",
+                                    22.0,
+                                    ry + 5.0,
+                                    182.0,
+                                );
+                            }
+                        }
+                        Item::HealthLine(line) => {
+                            use crate::cli::doctor::Level;
+                            let (status, color) = match line.level {
+                                Level::Ok => ("Ready", GREEN),
+                                Level::Warn => ("Check", AMBER),
+                                Level::Fail => ("Needs attention", RED),
+                            };
+                            self.text(
+                                status,
+                                &self.f.small_l,
+                                22.0,
+                                ry + 2.0,
+                                cw - 44.0,
+                                16.0,
+                                self.cc(color, 1.0),
+                            );
+                            let width = cw - 44.0;
+                            let detail_h = self.wrapped_h(&line.what, width);
+                            self.text(
+                                &line.what,
+                                &self.f.wrap,
+                                22.0,
+                                ry + 18.0,
+                                width,
+                                detail_h + 2.0,
+                                self.cc(fg, 0.95),
+                            );
+                            if let Some(fix) = &line.fix {
+                                self.text(
+                                    fix,
+                                    &self.f.wrap,
+                                    22.0,
+                                    ry + 22.0 + detail_h,
+                                    width,
+                                    self.wrapped_h(fix, width) + 2.0,
+                                    self.cc(fg, 0.72),
+                                );
+                            }
+                        }
                         Item::Backup(label, mode) => self.window_button(
                             label,
                             Action::BackupChoose(mode),

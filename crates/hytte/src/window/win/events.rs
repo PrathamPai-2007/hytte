@@ -342,12 +342,28 @@ impl Ui {
                         self.model.interrupt(chip, now);
                     }
                 }
-                UiEvent::BatchDone(r) => {
+                UiEvent::BrowserImage(result) => {
+                    let problem = match result {
+                        Ok(item) => (self.add_staged(vec![item], now) == 0)
+                            .then(|| "The Shelf is full".into()),
+                        Err(problem) => Some(problem),
+                    };
+                    if let Some(problem) = problem {
+                        let mut chip = Chip::new(problem, now);
+                        chip.tone = Tone::Warn;
+                        self.model.interrupt(chip, now);
+                    }
+                }
+                UiEvent::BatchDone(r, dir) => {
                     self.model.shelf_batch_running = false;
                     let mut chip = Chip::new(r.summary, now);
-                    chip.note = r.open.as_ref().map(|path| path.display().to_string());
-                    chip.extra = vec![("Details".into(), ChipAction::BatchDetails)];
-                    chip.open = r.open;
+                    chip.note = Some(dir.display().to_string());
+                    if r.open.is_some() {
+                        chip.extra
+                            .push(("Open folder".into(), ChipAction::BatchFolder(dir)));
+                    }
+                    chip.extra
+                        .push(("Details".into(), ChipAction::BatchDetails));
                     chip.copy = r.copy;
                     chip.prio = crate::ui_state::Prio::Card;
                     chip.hold = Duration::from_secs(45);
@@ -550,6 +566,7 @@ impl Ui {
         }
         self.model.notifications = Some(new.notifications.clone());
         self.model.focus_presets.clone_from(&new.timer.presets);
+        self.model.screenshot_expiry = new.shelf.screenshot_secs > 0;
         self.model.rounds = new.timer.rounds;
         self.model.apply_ai(&new.ai);
         self.model.apply_panes(&new.panes);
@@ -561,11 +578,15 @@ impl Ui {
         let monitor_changed = new.general.monitor != self.cfg.general.monitor
             || new.general.pill_scale != self.cfg.general.pill_scale;
         let general = new.general != self.cfg.general;
+        let screenshot_timer_changed = new.shelf.screenshot_secs != self.cfg.shelf.screenshot_secs;
         crate::settings_win::refresh(&new);
         crate::bluetooth::configure(new.moments.bluetooth, None);
         self.model
             .apply_clipboard(new.clipboard.history, new.clipboard.expire_secs);
         self.cfg = new;
+        if screenshot_timer_changed {
+            self.arm_shots(HWND(HWND_ADDR.load(Ordering::Relaxed) as *mut _));
+        }
         self.refresh_panes();
         if hotkey_changed {
             self.register_hotkey(HWND(HWND_ADDR.load(Ordering::Relaxed) as *mut _));

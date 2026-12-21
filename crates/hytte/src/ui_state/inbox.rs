@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::time::Duration;
 
-pub const INBOX_PAGE: usize = 4;
+pub const INBOX_PAGE: usize = 3;
+pub const INBOX_ROW_H: f32 = 38.0;
 const KEEP: usize = 100;
 const UNDO_TIME: Duration = Duration::from_secs(10);
 const RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -226,6 +227,11 @@ impl Inbox {
     }
 }
 
+pub struct InboxRow<'a> {
+    pub outcome: Option<&'a Outcome>,
+    pub task: Option<&'a TaskView>,
+}
+
 impl Model {
     pub fn waiting_agents(&self) -> impl Iterator<Item = &TaskView> {
         self.tasks
@@ -237,8 +243,30 @@ impl Model {
             })
     }
 
+    pub fn inbox_rows(&self) -> impl Iterator<Item = InboxRow<'_>> {
+        self.waiting_agents()
+            .map(|task| InboxRow {
+                outcome: None,
+                task: Some(task),
+            })
+            .chain(self.inbox.outcomes().map(|outcome| {
+                let task = outcome.terminal.as_ref().and_then(|(id, started)| {
+                    self.inbox_task(id).filter(|task| task.started == *started)
+                });
+                InboxRow {
+                    outcome: Some(outcome),
+                    task,
+                }
+            }))
+    }
+
     pub fn inbox_count(&self) -> usize {
         self.waiting_agents().count() + self.inbox.outcomes().count()
+    }
+
+    pub fn inbox_headers(&self, first: usize, visible: usize) -> (bool, bool) {
+        let waiting = self.waiting_agents().count();
+        (first < waiting, waiting > 0 && first + visible > waiting)
     }
 
     pub fn inbox_page(&self) -> (usize, usize, bool) {
@@ -253,7 +281,10 @@ impl Model {
 
     pub fn inbox_height(&self) -> f64 {
         let (first, visible, more) = self.inbox_page();
-        81.0 + 42.0 * visible.max(1) as f64 + if first > 0 || more { 30.0 } else { 0.0 }
+        let (needs_you, activity) = self.inbox_headers(first, visible);
+        81.0 + f64::from(INBOX_ROW_H) * visible.max(1) as f64
+            + 18.0 * (u8::from(needs_you) + u8::from(activity)) as f64
+            + if first > 0 || more { 30.0 } else { 0.0 }
     }
 
     pub fn inbox_task(&self, id: &str) -> Option<&TaskView> {

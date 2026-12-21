@@ -709,6 +709,7 @@ pub fn run_windows(
         }
         ui.model.notifications = Some(ui.cfg.notifications.clone());
         ui.model.focus_presets.clone_from(&ui.cfg.timer.presets);
+        ui.model.screenshot_expiry = ui.cfg.shelf.screenshot_secs > 0;
         ui.model.rounds = ui.cfg.timer.rounds;
         if ui.cfg.shelf.persist {
             match crate::shelf::load(true) {
@@ -806,9 +807,7 @@ pub fn run_windows(
             }
         });
 
-        if crate::update::starting_update() {
-            post(WM_UPDATE_READY);
-        }
+        post(WM_UPDATE_READY);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);

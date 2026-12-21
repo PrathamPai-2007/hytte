@@ -8,7 +8,7 @@ use image::{DynamicImage, ExtendedColorType, RgbImage};
 use std::path::{Path, PathBuf};
 
 /// Refuse images larger than this many pixels (RGBA decode is 4 bytes/px).
-const MAX_PIXELS: u64 = 60_000_000;
+pub(crate) const MAX_PIXELS: u64 = 60_000_000;
 const MIN_QUALITY: u8 = 45;
 const START_QUALITY: u8 = 90;
 
