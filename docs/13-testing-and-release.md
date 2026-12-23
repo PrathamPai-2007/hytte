@@ -77,7 +77,7 @@ Anything needing a real desktop beyond the smoke test above: drawing, hover timi
 
 ## How a release is built
 
-Windows executables remain unsigned. Publish them as GitHub pre-releases so older updaters keep seeing 1.12.2. Starting with 1.13.1, Hytte reads a separate signed update feed. The Scoop and WinGet manifests are managed independently.
+Windows executables remain unsigned. Publish them as GitHub pre-releases so older updaters keep seeing 1.12.2. Starting with 1.13.2, Hytte reads a separate signed update feed. The Scoop and WinGet manifests are managed independently.
 
 - **`ci.yml`** checks the Cargo source version and the published package manifests independently, then runs formatting, linting, tests, platform smoke tests and the dependency audit.
 - **`release.yml`** builds the existing tag on native x64 and ARM64 runners. It checks the executable versions, runs the tests and smoke tests, and creates a ZIP per architecture containing the tested binary as `hytte.exe`. A tag push uploads CI artifacts.

@@ -1,5 +1,5 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
-use p256::ecdsa::{signature::Verifier, Signature, VerifyingKey};
+use ring::signature::{UnparsedPublicKey, ECDSA_P256_SHA256_FIXED};
 use serde::Deserialize;
 
 pub(super) const MAX_BYTES: u64 = 16_384;
@@ -51,15 +51,11 @@ fn verify_at(body: &[u8], asset: &str, key: &str, now: u64) -> Result<super::Rel
         .map_err(|_| "invalid update manifest encoding")?;
     let signature = STANDARD
         .decode(envelope.signature)
-        .ok()
-        .and_then(|bytes| Signature::from_slice(&bytes).ok())
-        .ok_or("invalid update manifest signature")?;
+        .map_err(|_| "invalid update manifest signature")?;
     let public_key = STANDARD
         .decode(key)
-        .ok()
-        .and_then(|bytes| VerifyingKey::from_sec1_bytes(&bytes).ok())
-        .ok_or("invalid Hytte update public key")?;
-    public_key
+        .map_err(|_| "invalid Hytte update public key")?;
+    UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, public_key)
         .verify(&payload, &signature)
         .map_err(|_| "the update manifest has no trusted Hytte signature")?;
 
@@ -100,23 +96,29 @@ fn verify_at(body: &[u8], asset: &str, key: &str, now: u64) -> Result<super::Rel
 #[cfg(test)]
 mod tests {
     use super::*;
-    use p256::ecdsa::{signature::Signer, SigningKey};
+    use ring::{
+        rand::SystemRandom,
+        signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING},
+    };
 
     fn fixture(tag: &str) -> (serde_json::Value, String) {
-        let key = SigningKey::from_slice(&[42; 32]).unwrap();
+        let rng = SystemRandom::new();
+        let algorithm = &ECDSA_P256_SHA256_FIXED_SIGNING;
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(algorithm, &rng).unwrap();
+        let key = EcdsaKeyPair::from_pkcs8(algorithm, pkcs8.as_ref(), &rng).unwrap();
         let payload = serde_json::to_vec(&serde_json::json!({
             "schema": SCHEMA, "tag": tag, "issued": 1000, "expires": 2000,
             "note": "# Heading\n* What changed",
             "assets": { "x64": "ab".repeat(32), "arm64": "CD".repeat(32) },
         }))
         .unwrap();
-        let signature: Signature = key.sign(&payload);
+        let signature = key.sign(&rng, &payload).unwrap();
         (
             serde_json::json!({
                 "payload": STANDARD.encode(payload),
-                "signature": STANDARD.encode(signature.to_bytes())
+                "signature": STANDARD.encode(signature.as_ref())
             }),
-            STANDARD.encode(key.verifying_key().to_encoded_point(false)),
+            STANDARD.encode(key.public_key().as_ref()),
         )
     }
 
