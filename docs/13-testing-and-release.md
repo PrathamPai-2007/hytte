@@ -77,35 +77,29 @@ Anything needing a real desktop beyond the smoke test above: drawing, hover timi
 
 ## How a release is built
 
-Two workflows in `.github/workflows/`, with a Rust cache:
+Starting with 1.13.0, releases are unsigned manual downloads. GitHub lists them as pre-releases so that Hytte's automatic update feed remains on 1.12.2. The Scoop and WinGet manifests continue to describe the public 1.12.2 package.
 
-- **`ci.yml`** on every push and pull request to `main`: `scripts/version.ps1 check` (same version in both `Cargo.toml` files, `Cargo.lock`, the winget manifest and the Scoop manifest), fmt, clippy, tests, an `arm64` job (clippy, tests, a release build and `--version` on a real `windows-11-arm` runner) and a separate `audit` job (`cargo audit`). Both workflows are read-only (`contents: read`) except jobs that publish or push, and every action is pinned by commit SHA (tag in a comment): bump them on purpose. `rust-toolchain.toml` pins the x64 host, so the ARM jobs set `RUSTUP_TOOLCHAIN=stable-aarch64-pc-windows-msvc`.
-- **`release.yml`** on a pushed `v*` tag, or by hand (**Run workflow** with a tag; GitHub creates the tag on publish):
-  1. the `arm64` job builds and tests on the ARM runner, checks `--version` says the tag's version and hands `hytte-arm64.exe` to the next job;
-  2. the `build` job: `version.ps1 check <tag>` (a mismatching tag fails before building), then fmt, clippy and tests, then `cargo build --release --workspace`; check `hytte.exe --version` says the tag's version;
-  3. zip into `hytte-<version>-x64.zip` and `hytte-<version>-arm64.zip` (each holds `hytte.exe`);
-  4. create the GitHub release "Hytte v<version>" with four assets: the two zips, for people, winget and Scoop, and the bare **`hytte.exe`** (x64) and **`hytte-arm64.exe`**, which the in-app updater downloads. Release notes are generated from the commits.
-
-A **dry run** (*dry_run* ticked) does everything except publishing and committing.
-
-After publishing, a second job (`manifests`) downloads the published zips, writes their SHA-256 into `manifests/winget/Hytte.Hytte.yaml` and `bucket/hytte.json` (`scripts/version.ps1 hash`, once per zip) and commits that to `main` as "manifests: hashes for X". Pull before the next release.
+- **`ci.yml`** checks the Cargo source version and the published package manifests independently, then runs formatting, linting, tests, platform smoke tests and the dependency audit.
+- **`release.yml`** builds the existing tag on native x64 and ARM64 runners. It checks the executable versions, runs the tests and smoke tests, and creates a ZIP per architecture containing the tested binary as `hytte.exe`. A tag push uploads CI artifacts.
+- Dispatch **release** from `main` with the existing tag and the published previous tag. Both runners test replacing the previous executable in an isolated portable installation. With **draft** enabled, the workflow uploads the four assets to a pre-release draft and downloads them again to compare their SHA-256 hashes.
 
 ### Cutting a release
 
 ```powershell
 scripts/release.ps1 1.4.0          # bump, check, commit "Release 1.4.0", tag v1.4.0: nothing pushed
-git push origin main v1.4.0        # starts the release workflow
+git push origin main v1.4.0        # starts the tag build
+gh workflow run release.yml --ref main -f tag=v1.4.0 -f previous_tag=v1.12.2 -f draft=true
 ```
 
-`release.ps1` refuses unless the tree is clean, you're on `main`, `main` equals `origin/main` and the tag doesn't exist. `-SkipChecks` skips local checks (CI repeats them); `-Push` pushes for you. `scripts/version.ps1` has `check [tag]`, `set <version>` (the winget and Scoop hashes become zeros until the release job fills them) and `hash <zip>`.
+`release.ps1` expects a clean `main` synchronized with the remote. Use the dispatch command alone for an existing tag. Review the successful workflow and attach the manual installation instructions and changelog to the draft. Publish it as a pre-release with `gh release edit v1.4.0 --draft=false --prerelease --latest=false`. Check that GitHub's latest release is still 1.12.2.
 
-Keep the README, [changelog](16-whats-new.md), and [manual](../manual/README.md) with the source changes. Run `npm run verify` in the separate landing-page checkout before deploying it. Deploy updated feature copy once the corresponding GitHub release is live, then check that the site's x64 and ARM64 download buttons resolve to its assets and that the What's New link opens the matching changelog section.
+Keep the README, [changelog](16-whats-new.md), and [manual](../manual/README.md) current. Run `npm run verify` in the separate landing-page checkout. After publication, deploy the site with both manual download buttons pinned to the new tag. Verify both URLs, the changelog, and both 1.12.2 package URLs. If those checks fail, withdraw the pre-release and restore any changed website links.
 
 Releases before the single-exe version were renumbered `v0.1.0`–`v0.4.0`; `v1.0.0` is the first merged `hytte.exe`.
 
 ## winget
 
-`manifests/winget/Hytte.Hytte.yaml` is a single-file reference manifest for a **portable zip** install. It exposes `hytte` as the command alias and requires Windows 11 22H2 (`10.0.22621.0`). Version, `InstallerUrl` and `InstallerSha256` are kept by the release tooling, so nothing is edited by hand. Before submitting to `winget-pkgs`, split it into the version / installer / locale files it expects. Microsoft runs a Defender scan and a CLA check on every submission; an unsigned exe can be flagged as a false positive, which is cleared by submitting the installer to Microsoft Defender as incorrectly detected.
+`manifests/winget/Hytte.Hytte.yaml` is a single-file reference manifest for the 1.12.2 **portable zip** install. It exposes `hytte` as the command alias and requires Windows 11 22H2 (`10.0.22621.0`). Before submitting to `winget-pkgs`, split it into the version, installer, and locale files it expects.
 
 ## Scoop
 

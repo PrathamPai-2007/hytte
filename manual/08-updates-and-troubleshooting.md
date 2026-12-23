@@ -2,17 +2,17 @@
 
 ## Updating
 
-Hytte checks a minute after it starts, then daily. When there's a new version, a card offers **Update** or **Later**. **Update** swaps in the new `hytte.exe` and restarts. Your settings, shelf and setup are kept.
+**Hytte 1.13.0 and later are unsigned manual downloads.** The in-app update feed and package managers still serve 1.12.2.
+
+1. Open [GitHub Releases](https://github.com/PrathamPai-2007/hytte/releases) and choose the manual release. Download `hytte.exe` for x64 or `hytte-arm64.exe` for ARM64.
+2. Quit Hytte from the system tray. Replace the old executable in its install folder and keep the old filename, including on ARM64.
+3. Start Hytte again. The app reads your existing settings, Shelf, and setup from `%APPDATA%\Hytte`.
 
 To check now, use tray → **Check for updates…**. To turn off the automatic check, switch off **Check for updates automatically** in [Settings](07-settings.md).
 
 Only `api.github.com` and `github.com` are contacted, and nothing about you is sent.
 
-**Update by hand:** quit Hytte, replace `hytte.exe` with the one from the [releases page](https://github.com/PrathamPai-2007/hytte/releases/latest), and start it again.
-
-**On version 1.6.0?** It can't update itself any more (it says the release "has no hytte.exe.minisig"): update by hand once, and every later version updates itself again.
-
-In-app updates require a matching release digest and a trusted Windows signature. Hytte keeps the previous executable until the new pill starts. If startup fails, it restores and starts the previous version. When an unsigned release is offered, use the GitHub release page to update manually.
+In-app updates require a matching release digest and a trusted Windows signature. If an old update prompt reports “release has no trusted Hytte signature,” use the manual instructions above.
 
 ## Start here
 

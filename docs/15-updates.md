@@ -28,7 +28,7 @@ Windows 10 1803+ ships `curl.exe` in `System32`. Using it by absolute path from 
 
 ## Signing
 
-The release workflow signs both architectures before packaging when `HYTTE_SIGNER_SHA256` is configured. Set it to the SHA-256 fingerprint of the publisher certificate. The signing step also needs the base64 PFX and password in the `HYTTE_SIGNING_PFX` and `HYTTE_SIGNING_PASSWORD` secrets, and a timestamp service URL in the `HYTTE_SIGNING_TIMESTAMP` variable. Unsigned releases can still be installed manually from GitHub Releases.
+Starting with 1.13.0, Hytte releases are unsigned and installed manually. Each is published as a GitHub pre-release so the existing in-app updater continues to see 1.12.2 through GitHub's latest-release endpoint. See [Updating](../manual/08-updates-and-troubleshooting.md#updating) for replacing the executable.
 
 ## Scoop installs
 

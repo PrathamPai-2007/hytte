@@ -10,7 +10,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $Candidate = (Resolve-Path -LiteralPath $Candidate).Path
 $Registry = (Resolve-Path -LiteralPath $Registry).Path
-$instance = 'manual' + [guid]::NewGuid().ToString('N').Substring(0, 12)
+$instance = 'manual' + [guid]::NewGuid().ToString('N').Substring(0, 10)
 $temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $root = Join-Path $temp "hytte-$instance"
 $data = Join-Path $root 'Hytte'
