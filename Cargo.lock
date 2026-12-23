@@ -284,7 +284,7 @@ dependencies = [
 
 [[package]]
 name = "hytte"
-version = "1.13.0"
+version = "1.13.1"
 dependencies = [
  "base64",
  "crossbeam-channel",
@@ -306,7 +306,7 @@ dependencies = [
 
 [[package]]
 name = "hytte-proto"
-version = "1.13.0"
+version = "1.13.1"
 dependencies = [
  "serde",
  "serde_json",
