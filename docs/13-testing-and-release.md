@@ -86,12 +86,12 @@ Windows executables remain unsigned. Publish them as GitHub pre-releases so olde
 ### Cutting a release
 
 ```powershell
-scripts/release.ps1 1.4.0          # bump, check, commit "Release 1.4.0", tag v1.4.0: nothing pushed
-git push origin main v1.4.0        # starts the tag build
-gh workflow run release.yml --ref main -f tag=v1.4.0 -f previous_tag=v1.12.2 -f draft=true
+scripts/release.ps1 1.13.3         # bump, check, commit and tag the next version
+git push origin main v1.13.3
+gh workflow run release.yml --ref main -f tag=v1.13.3 -f previous_tag=v1.13.2 -f draft=true
 ```
 
-`release.ps1` expects a clean `main` synchronized with the remote. Use the dispatch command alone for an existing tag. Review the successful workflow and attach the manual installation instructions and changelog to the draft. Publish it as a pre-release with `gh release edit v1.4.0 --draft=false --prerelease --latest=false`. Check that GitHub's latest release is still 1.12.2. On the Windows release account, promote the published tag with `./scripts/update-feed.ps1 v1.4.0 -RunId <successful-dispatch-run-id> -Publish`. The script compares both public executables to the corresponding build artifacts before signing the manifest. Smoke-test the published feed with `hytte __update` from a debug build.
+`release.ps1` expects a clean `main` synchronized with the remote. Use the dispatch command alone for an existing tag. Review the successful workflow and attach the installation instructions and changelog to the draft. Publish it as a pre-release with `gh release edit v1.13.3 --draft=false --prerelease --latest=false`. Check that GitHub's latest release is still 1.12.2. On the Windows release account, promote the published tag with `./scripts/update-feed.ps1 v1.13.3 -RunId <successful-dispatch-run-id> -Publish`. The script requires a successful dependency audit for the tag and compares both public executables to the build artifacts before signing the manifest. Smoke-test the published feed with `hytte __update` from a debug build.
 
 The release account's non-exportable CNG key signs manifests locally. The public key is pinned in `crates/hytte/src/update-key.b64`. Run `./scripts/update-feed.ps1 -InitializeKey` to initialize a release account and print its public key. Losing access to the pinned private key requires a new manual migration to a build that pins a replacement. If no release goes out for 180 days, renew the current feed with `./scripts/update-feed.ps1 <current-tag> -Refresh -Publish` before expiry. Refresh checks that both executables still match the existing signature.
 
