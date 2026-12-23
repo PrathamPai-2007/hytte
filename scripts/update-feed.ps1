@@ -60,8 +60,8 @@ try {
     $current = $null
     $previous = $null
     if ($Publish -or $Refresh) {
-        $files = @(Invoke-GitHub @('api', "repos/$repo/contents?ref=$branch", '--jq',
-            '.[] | select(.name == "windows.json") | .sha'))
+        $listing = Invoke-GitHub @('api', "repos/$repo/contents?ref=$branch") | ConvertFrom-Json
+        $files = @($listing | Where-Object name -CEQ 'windows.json' | ForEach-Object sha)
         if ($files.Count -eq 1) {
             $current = Invoke-GitHub @('api', "$($endpoint)?ref=$branch") | ConvertFrom-Json
             if ($current.sha -cne $files[0]) { throw 'The feed changed. Start the promotion again.' }
