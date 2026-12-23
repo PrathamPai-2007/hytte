@@ -77,7 +77,7 @@ Anything needing a real desktop beyond the smoke test above: drawing, hover timi
 
 ## How a release is built
 
-Starting with 1.13.0, releases are unsigned manual downloads. GitHub lists them as pre-releases so that Hytte's automatic update feed remains on 1.12.2. The Scoop and WinGet manifests continue to describe the public 1.12.2 package.
+Windows executables remain unsigned. Publish them as GitHub pre-releases so older updaters keep seeing 1.12.2. Starting with 1.13.1, Hytte reads a separate signed update feed. The Scoop and WinGet manifests are managed independently.
 
 - **`ci.yml`** checks the Cargo source version and the published package manifests independently, then runs formatting, linting, tests, platform smoke tests and the dependency audit.
 - **`release.yml`** builds the existing tag on native x64 and ARM64 runners. It checks the executable versions, runs the tests and smoke tests, and creates a ZIP per architecture containing the tested binary as `hytte.exe`. A tag push uploads CI artifacts.
@@ -91,9 +91,11 @@ git push origin main v1.4.0        # starts the tag build
 gh workflow run release.yml --ref main -f tag=v1.4.0 -f previous_tag=v1.12.2 -f draft=true
 ```
 
-`release.ps1` expects a clean `main` synchronized with the remote. Use the dispatch command alone for an existing tag. Review the successful workflow and attach the manual installation instructions and changelog to the draft. Publish it as a pre-release with `gh release edit v1.4.0 --draft=false --prerelease --latest=false`. Check that GitHub's latest release is still 1.12.2.
+`release.ps1` expects a clean `main` synchronized with the remote. Use the dispatch command alone for an existing tag. Review the successful workflow and attach the manual installation instructions and changelog to the draft. Publish it as a pre-release with `gh release edit v1.4.0 --draft=false --prerelease --latest=false`. Check that GitHub's latest release is still 1.12.2. On the Windows release account, promote the published tag with `./scripts/update-feed.ps1 v1.4.0 -RunId <successful-dispatch-run-id> -Publish`. The script compares both public executables to the corresponding build artifacts before signing the manifest. Smoke-test the published feed with `hytte __update` from a debug build.
 
-Keep the README, [changelog](16-whats-new.md), and [manual](../manual/README.md) current. Run `npm run verify` in the separate landing-page checkout. After publication, deploy the site with both manual download buttons pinned to the new tag. Verify both URLs, the changelog, and both 1.12.2 package URLs. If those checks fail, withdraw the pre-release and restore any changed website links.
+The release account's non-exportable CNG key signs manifests locally. The public key is pinned in `crates/hytte/src/update-key.b64`. Run `./scripts/update-feed.ps1 -InitializeKey` to initialize a release account and print its public key. Losing access to the pinned private key requires a new manual migration to a build that pins a replacement. If no release goes out for 180 days, renew the current feed with `./scripts/update-feed.ps1 <current-tag> -Refresh -Publish` before expiry. Refresh checks that both executables still match the existing signature.
+
+Keep the README, [changelog](16-whats-new.md), and [manual](../manual/README.md) current. Run `npm run verify` in the separate landing-page checkout. After publication, deploy the site with both manual download buttons pinned to the new tag. Verify both URLs, the changelog, and both 1.12.2 package URLs. Resolve failed checks before promoting the release to the signed feed.
 
 Releases before the single-exe version were renumbered `v0.1.0`–`v0.4.0`; `v1.0.0` is the first merged `hytte.exe`.
 
@@ -110,7 +112,7 @@ scoop bucket add hytte C:\path\to\Hytte
 scoop install hytte/hytte
 ```
 
-Version, urls and hashes are kept by the release tooling like the winget manifest's. How Hytte behaves when installed this way is in [section 15](15-updates.md#scoop-installs).
+Version, urls and hashes are kept by the release tooling like the winget manifest's. How Hytte behaves when installed this way is in [section 15](15-updates.md#package-manager-installs).
 
 ## ARM64
 

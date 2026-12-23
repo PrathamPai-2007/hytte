@@ -117,6 +117,9 @@ jobs:
           $exe = 'source/target/release/hytte.exe'
           $got = & $exe --version
           if ($got -ne "hytte $($env:RELEASE_TAG.Substring(1))") { throw "Wrong binary version: $got" }
+          if ((Get-AuthenticodeSignature -LiteralPath $exe).Status -ne 'NotSigned') {
+            throw 'The release executable must be unsigned.'
+          }
           ./source/scripts/smoke.ps1 -Exe $exe -SkipPerf
           if ($LASTEXITCODE -ne 0) { throw 'Smoke test failed.' }
           New-Item -ItemType Directory dist | Out-Null
@@ -178,3 +181,4 @@ jobs:
             }
           }
           Write-Host 'Draft verified. Publish as a pre-release after reviewing the notes.'
+          ('After publishing the pre-release, run `./scripts/update-feed.ps1 {0} -RunId {1} -Publish` from the Windows signing account.' -f $tag, $env:GITHUB_RUN_ID) >> $env:GITHUB_STEP_SUMMARY

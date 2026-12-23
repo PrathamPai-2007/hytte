@@ -2,17 +2,17 @@
 
 ## Updating
 
-**Hytte 1.13.0 and later are unsigned manual downloads.** The in-app update feed and package managers still serve 1.12.2.
+**Install Hytte 1.13.1 once to get automatic updates.** Hytte 1.13.0 and earlier need this manual upgrade. The Windows executables remain unsigned.
 
-1. Open [GitHub Releases](https://github.com/PrathamPai-2007/hytte/releases) and choose the manual release. Download `hytte.exe` for x64 or `hytte-arm64.exe` for ARM64.
+From 1.13.1, portable installations check for updates and install verified releases automatically by default. Hytte waits until your PC has been idle for at least five minutes and no Hytte task or timer is active before restarting. Turn off **Install updates automatically** to keep receiving update offers. **Check for updates automatically** controls the background check. Both switches are in [Settings](07-settings.md). The tray's **Check for updates** works with either setting.
+
+If you installed through Scoop or WinGet, use that package manager when it carries the new version. To switch to a portable copy, quit Hytte and use the download instructions below in a folder you own.
+
+1. Open [GitHub Releases](https://github.com/PrathamPai-2007/hytte/releases) and choose 1.13.1 or a newer release. Download `hytte.exe` for x64 or `hytte-arm64.exe` for ARM64.
 2. Quit Hytte from the system tray. Replace the old executable in its install folder and keep the old filename, including on ARM64.
 3. Start Hytte again. The app reads your existing settings, Shelf, and setup from `%APPDATA%\Hytte`.
 
-To check now, use tray → **Check for updates…**. To turn off the automatic check, switch off **Check for updates automatically** in [Settings](07-settings.md).
-
-Only `api.github.com` and `github.com` are contacted, and nothing about you is sent.
-
-In-app updates require a matching release digest and a trusted Windows signature. If an old update prompt reports “release has no trusted Hytte signature,” use the manual instructions above.
+Hytte checks a signed update manifest and matches the downloaded file to the SHA-256 digest for your architecture. If a new build fails to start, Hytte tries to restore the previous executable.
 
 ## Start here
 

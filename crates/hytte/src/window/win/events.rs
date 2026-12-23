@@ -501,6 +501,19 @@ impl Ui {
                     self.update_offer = Some((tag, note));
                     self.show_update(now);
                 }
+                UiEvent::CanAutoUpdate(reply) => {
+                    let ready = self.cfg.general.check_updates
+                        && self.cfg.general.auto_install_updates
+                        && !self.gaming
+                        && !self.paused
+                        && self.model.timer.is_none()
+                        && self.model.countdowns.is_empty()
+                        && !self.model.stopwatch.running()
+                        && self.model.stopwatch.elapsed(now).is_zero()
+                        && self.model.pending_alarms.is_empty()
+                        && !self.model.tasks.iter().any(|task| task.running());
+                    let _ = reply.send(ready);
+                }
                 UiEvent::Forecast(r) => self.model.forecast_result(r, now),
                 UiEvent::AiText(seq, card, t) => self.model.ai_text(seq, card, &t),
                 UiEvent::AiDone(seq, card, r) => self.model.ai_done(seq, card, r, now),
@@ -646,7 +659,7 @@ impl Ui {
         if new.calendar.enabled {
             crate::calendar::start();
         }
-        crate::update::ENABLED.store(new.general.check_updates, Ordering::Relaxed);
+        crate::update::configure(&new.general);
         self.model.ignore = ignore_list(&new);
         self.light = theme_is_light(&new.general.theme);
         self.model.adaptive_glow = new.general.adaptive_glow;

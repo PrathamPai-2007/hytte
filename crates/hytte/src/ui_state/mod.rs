@@ -197,6 +197,8 @@ pub enum UiEvent {
         tag: String,
         note: String,
     },
+    /// The update worker asks the UI if it can safely restart now.
+    CanAutoUpdate(crossbeam_channel::Sender<bool>),
     /// A line of news for the user (an update check's result, an install error).
     Notice(String, Tone),
     /// A piece of an answer from Ollama: the request it belongs to, whether it is for the card,

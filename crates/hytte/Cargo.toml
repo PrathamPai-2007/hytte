@@ -23,6 +23,8 @@ toml_edit = { workspace = true }
 image = { workspace = true }
 miniz_oxide = "0.8"
 qrcodegen = "1.8"
+base64 = "0.22"
+p256 = { version = "0.13", default-features = false, features = ["ecdsa"] }
 
 [build-dependencies]
 embed-resource = "3"

@@ -47,7 +47,7 @@ It keeps keyboard focus in your current app until you choose to type in the pill
 
 You need **Windows 11 (22H2 or newer, 64-bit)**.
 
-1. Download `hytte.exe` for x64 or `hytte-arm64.exe` for ARM64 from the [manual release on GitHub](https://github.com/PrathamPai-2007/hytte/releases). Starting with 1.13.0, releases are unsigned and installed manually. See [Updating](manual/08-updates-and-troubleshooting.md#updating).
+1. Download `hytte.exe` for x64 or `hytte-arm64.exe` for ARM64 from the [manual release on GitHub](https://github.com/PrathamPai-2007/hytte/releases). The Windows executable is unsigned. Install 1.13.1 once to enable automatic updates for future releases. See [Updating](manual/08-updates-and-troubleshooting.md#updating).
 2. Put it in a permanent folder you can write to, such as `C:\Tools\Hytte`.
 3. Run it. The pill appears and a tray icon is added.
    To install 1.12.2 with Scoop, run `scoop bucket add hytte https://github.com/PrathamPai-2007/hytte`, then `scoop install hytte`.

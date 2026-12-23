@@ -1,6 +1,7 @@
-//! Self-update from GitHub Releases. Verify the digest and Windows signature before
-//! loading the release, then keep a boot supervisor and the previous executable until
-//! the candidate reaches its Windows message loop.
+//! Self-update from the signed Hytte feed. Check the architecture-specific digest before
+//! replacing the executable, and keep a boot supervisor and backup until startup succeeds.
+
+mod manifest;
 
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
@@ -8,7 +9,8 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-const API: &str = "https://api.github.com/repos/PrathamPai-2007/hytte/releases/latest";
+const FEED: &str =
+    "https://raw.githubusercontent.com/PrathamPai-2007/hytte/update-feed/windows.json";
 /// The release asset for this build: the x64 exe keeps its old name (so every older install
 /// still finds it); an ARM64 build takes the ARM64 one.
 const ASSET: &str = if cfg!(target_arch = "aarch64") {
@@ -20,6 +22,7 @@ const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
 /// One check at a time.
 static BUSY: AtomicBool = AtomicBool::new(false);
+static INSTALLING: AtomicBool = AtomicBool::new(false);
 
 /// Where the pill hears about an update, and the release on offer.
 static UI: std::sync::OnceLock<crossbeam_channel::Sender<crate::ui_state::UiEvent>> =
@@ -49,8 +52,8 @@ pub(crate) fn parse(tag: &str) -> Option<(u32, u32, u32)> {
 #[derive(Debug, PartialEq)]
 struct Release {
     tag: String,
-    url: String,
-    digest: Option<String>,
+    digest: String,
+    expires: u64,
     /// The first line of the release notes ("what changed"), empty when there are none.
     note: String,
 }
@@ -72,49 +75,35 @@ fn first_note(body: &str) -> String {
     }
 }
 
-/// The release's tag and the download named `asset`, from the GitHub API's JSON.
-fn release_from_json(body: &[u8], asset_name: &str) -> Result<Release, String> {
-    let v: serde_json::Value =
-        serde_json::from_slice(body).map_err(|e| format!("unexpected reply from GitHub: {e}"))?;
-    let tag = v["tag_name"].as_str().ok_or("the release has no tag")?;
-    let asset = |name: &str| {
-        v["assets"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|a| a["name"] == name)
-    };
-    let asset = asset(asset_name)
-        .ok_or_else(|| format!("release {tag} has no {asset_name} to download"))?;
-    let url = asset["browser_download_url"]
-        .as_str()
-        .ok_or("release asset has no download URL")?;
-    let digest = asset["digest"]
-        .as_str()
-        .and_then(|value| value.strip_prefix("sha256:"))
-        .filter(|value| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
-        .map(str::to_ascii_lowercase);
-    Ok(Release {
-        tag: tag.into(),
-        url: url.into(),
-        digest,
-        note: first_note(v["body"].as_str().unwrap_or("")),
-    })
-}
-
-/// Downloads with `net::fetch`. `out` = save to this file, else return the body.
-fn curl(url: &str, out: Option<&Path>) -> Result<Vec<u8>, String> {
-    crate::net::fetch(url, out, 120, 67_108_864)
-}
-
 fn latest() -> Result<Release, String> {
-    // Only a debug build lets the environment point updates somewhere else.
-    let api = if cfg!(debug_assertions) {
-        std::env::var("HYTTE_UPDATE_API").unwrap_or_else(|_| API.into())
-    } else {
-        API.into()
+    #[cfg(debug_assertions)]
+    if let Some(path) = std::env::var_os("HYTTE_UPDATE_MANIFEST") {
+        let body = std::fs::read(path).map_err(|err| err.to_string())?;
+        return manifest::verify(&body, ASSET);
+    }
+    let body = crate::net::fetch(FEED, None, 15, manifest::MAX_BYTES)?;
+    manifest::verify(&body, ASSET)
+}
+
+fn download(release: &Release, path: &Path) -> Result<(), String> {
+    let check_expiry = || {
+        if std::time::UNIX_EPOCH
+            .elapsed()
+            .map_or(true, |elapsed| elapsed.as_secs() >= release.expires)
+        {
+            Err("the update manifest expired; check for updates again".to_string())
+        } else {
+            Ok(())
+        }
     };
-    release_from_json(&curl(&api, None)?, ASSET)
+    check_expiry()?;
+    let url = format!(
+        "https://github.com/PrathamPai-2007/hytte/releases/download/{}/{ASSET}",
+        release.tag
+    );
+    crate::net::fetch(&url, Some(path), 120, 67_108_864)?;
+    check_expiry()?;
+    verify_digest(path, &release.digest)
 }
 
 fn verify_digest(path: &Path, expected: &str) -> Result<(), String> {
@@ -125,67 +114,11 @@ fn verify_digest(path: &Path, expected: &str) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(windows)]
-fn verify_signature(path: &Path) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    use std::process::Stdio;
-    let system = crate::net::system_tool("WindowsPowerShell\\v1.0\\powershell.exe");
-    let verify = r#"
-        $ErrorActionPreference = 'Stop'
-        $signature = Get-AuthenticodeSignature -LiteralPath $env:HYTTE_UPDATE_FILE
-        if ($signature.Status -ne 'Valid') { exit 1 }
-        if ($env:HYTTE_UPDATE_SIGNER) {
-            $sha = [System.Security.Cryptography.SHA256]::Create()
-            $actual = [BitConverter]::ToString($sha.ComputeHash($signature.SignerCertificate.RawData)).Replace('-', '')
-            if ($actual -ne $env:HYTTE_UPDATE_SIGNER) { exit 2 }
-        }
-        exit 0
-    "#;
-    let mut child = Command::new(system)
-        .args([
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            verify,
-        ])
-        .env("HYTTE_UPDATE_FILE", path)
-        .env(
-            "HYTTE_UPDATE_SIGNER",
-            option_env!("HYTTE_SIGNER_SHA256").unwrap_or(""),
-        )
-        .creation_flags(0x0800_0000)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|err| format!("could not verify the Windows signature: {err}"))?;
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    while std::time::Instant::now() < deadline {
-        if let Some(status) = child.try_wait().map_err(|err| err.to_string())? {
-            return if status.success() {
-                Ok(())
-            } else {
-                Err("release has no trusted Hytte signature. Download it manually from GitHub Releases".into())
-            };
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-    Err("Windows signature verification timed out".into())
-}
-
-#[cfg(not(windows))]
-fn verify_signature(_path: &Path) -> Result<(), String> {
-    Err("signature verification requires Windows".into())
-}
-
 fn skip_file() -> PathBuf {
     crate::config::config_path().with_file_name("update-skip")
 }
 
-fn install(r: &Release) -> Result<PathBuf, String> {
+fn install(r: &Release, automatic: bool) -> Result<Option<PathBuf>, String> {
     let exe = std::env::current_exe().map_err(|err| err.to_string())?;
     let old = exe.with_extension("previous.exe");
     let stage = exe.with_extension("downloading.exe");
@@ -195,14 +128,6 @@ fn install(r: &Release) -> Result<PathBuf, String> {
             "a previous update is still pending. Keep the previous executable for recovery".into(),
         );
     }
-    let digest = r.digest.as_deref().ok_or("release has no SHA-256 digest")?;
-    let expected_url = format!(
-        "https://github.com/PrathamPai-2007/hytte/releases/download/{}/{ASSET}",
-        r.tag
-    );
-    if r.url != expected_url {
-        return Err("the release asset URL does not match the Hytte repository".into());
-    }
     // Reserve the staging name before downloading.
     std::fs::OpenOptions::new()
         .write(true)
@@ -210,9 +135,10 @@ fn install(r: &Release) -> Result<PathBuf, String> {
         .open(&stage)
         .map_err(|err| format!("could not stage the update in the install folder: {err}"))?;
     let result = (|| {
-        curl(&r.url, Some(&stage))?;
-        verify_digest(&stage, digest)?;
-        verify_signature(&stage)?;
+        download(r, &stage)?;
+        if automatic && (!auto_enabled_for(r) || !can_restart_automatically()) {
+            return Ok(None);
+        }
         crate::config::write_atomic(&pending, r.tag.trim_start_matches('v'))
             .map_err(|err| err.to_string())?;
         std::fs::rename(&exe, &old).map_err(|err| err.to_string())?;
@@ -225,9 +151,9 @@ fn install(r: &Release) -> Result<PathBuf, String> {
             }
             return Err(format!("could not replace Hytte: {err}"));
         }
-        Ok(exe.clone())
+        Ok(Some(exe.clone()))
     })();
-    if result.is_err() {
+    if !matches!(result, Ok(Some(_))) {
         let _ = std::fs::remove_file(&stage);
         if !old.exists() {
             let _ = std::fs::remove_file(&pending);
@@ -436,14 +362,11 @@ fn run_check(manual: bool) {
     if !manual && std::fs::read_to_string(skip_file()).is_ok_and(|tag| tag == r.tag) {
         return;
     }
-    if crate::setup::is_scoop() {
-        // Scoop owns the files: say how to update, once per version.
+    if let Some(command) = package_update_command() {
+        // The package manager owns the files: say how to update, once per version.
         let shown = r.tag.trim_start_matches('v');
         skip(&r.tag);
-        notice(
-            format!("Hytte {shown} is out. Run: scoop update hytte"),
-            Tone::Info,
-        );
+        notice(format!("Hytte {shown} is out. Run: {command}"), Tone::Info);
         return;
     }
     let (tag, note) = (r.tag.clone(), r.note.clone());
@@ -456,16 +379,7 @@ fn run_check(manual: bool) {
 pub fn debug_install() {
     match latest().and_then(|release| {
         let temp = std::env::temp_dir().join(format!("hytte-review-{}.exe", std::process::id()));
-        let result = (|| {
-            let digest = release
-                .digest
-                .as_deref()
-                .ok_or("release has no SHA-256 digest")?;
-            curl(&release.url, Some(&temp))?;
-            verify_digest(&temp, digest)?;
-            verify_signature(&temp)?;
-            Ok::<_, String>(release.tag)
-        })();
+        let result = download(&release, &temp).map(|()| release.tag);
         let _ = std::fs::remove_file(temp);
         result
     }) {
@@ -479,53 +393,154 @@ pub fn skip(tag: &str) {
     let _ = std::fs::write(skip_file(), tag);
 }
 
-/// "Update": install the release on offer, restart into it, or say why not.
-pub fn install_pending() {
-    std::thread::spawn(|| {
-        use crate::ui_state::Tone;
-        let Some(r) = OFFER.lock().unwrap_or_else(|e| e.into_inner()).take() else {
-            return;
-        };
-        let shown = r.tag.trim_start_matches('v').to_string();
-        notice(format!("Updating to {shown}…"), Tone::Info);
-        match install(&r) {
-            Ok(exe) => {
-                #[cfg(windows)]
-                if let Err(err) =
-                    detached(&exe.with_extension("previous.exe"), "--update-supervise")
-                {
-                    let recovery = rollback(&exe).err().map_or(String::new(), |error| {
-                        format!(". Restore the previous executable manually ({error})")
-                    });
-                    notice(
-                        format!("Couldn't start the update supervisor: {err}{recovery}"),
-                        Tone::Warn,
-                    );
-                    return;
-                }
-                #[cfg(not(windows))]
-                let _ = exe;
-                crate::window::quit();
-            }
-            Err(e) => notice(format!("The update didn't install: {e}"), Tone::Warn),
-        }
-    });
+fn package_update_command() -> Option<&'static str> {
+    if crate::setup::is_scoop() {
+        return Some("scoop update hytte");
+    }
+    let exe = std::env::current_exe().ok()?;
+    exe.to_string_lossy()
+        .to_ascii_lowercase()
+        .contains(r"\winget\packages\hytte.hytte_")
+        .then_some("winget upgrade --id Hytte.Hytte")
 }
 
-/// The daily background check.
-/// `[general] check_updates`, live: the daily check skips while it's off.
-pub static ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(windows)]
+fn can_restart_automatically() -> bool {
+    use windows::Win32::System::SystemInformation::GetTickCount;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 
-pub fn spawn_checker(enabled: bool, ui: crossbeam_channel::Sender<crate::ui_state::UiEvent>) {
-    let _ = UI.set(ui);
-    ENABLED.store(enabled, std::sync::atomic::Ordering::Relaxed);
-    std::thread::spawn(|| {
-        std::thread::sleep(Duration::from_secs(60));
-        loop {
-            if ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
-                check(false);
+    let mut input = LASTINPUTINFO {
+        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+        ..Default::default()
+    };
+    let idle_ms = unsafe {
+        if !GetLastInputInfo(&mut input).as_bool() {
+            return false;
+        }
+        GetTickCount().wrapping_sub(input.dwTime)
+    };
+    if !(300_000..i32::MAX as u32).contains(&idle_ms) {
+        return false;
+    }
+    let (reply, answer) = crossbeam_channel::bounded(1);
+    tell(crate::ui_state::UiEvent::CanAutoUpdate(reply));
+    answer.recv_timeout(Duration::from_secs(3)).unwrap_or(false)
+}
+
+#[cfg(not(windows))]
+fn can_restart_automatically() -> bool {
+    false
+}
+
+/// "Update": install the release on offer, restart into it, or say why not.
+pub fn install_pending() {
+    std::thread::spawn(|| run_install(false));
+}
+
+fn run_install(automatic: bool) {
+    if INSTALLING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let offer = OFFER.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(release) = offer {
+        if automatic && !auto_enabled_for(&release) {
+            restore_offer(release);
+        } else {
+            finish_install(release, automatic);
+        }
+    }
+    INSTALLING.store(false, Ordering::Release);
+}
+
+fn finish_install(release: Release, automatic: bool) {
+    use crate::ui_state::Tone;
+
+    let shown = release.tag.trim_start_matches('v');
+    if !automatic {
+        notice(format!("Updating to {shown}?"), Tone::Info);
+    }
+    match install(&release, automatic) {
+        Ok(Some(exe)) => {
+            #[cfg(windows)]
+            if let Err(err) = detached(&exe.with_extension("previous.exe"), "--update-supervise") {
+                let recovery = rollback(&exe).err().map_or(String::new(), |error| {
+                    format!(". Restore the previous executable manually ({error})")
+                });
+                notice(
+                    format!("Couldn't start the update supervisor: {err}{recovery}"),
+                    Tone::Warn,
+                );
+                return;
             }
-            std::thread::sleep(Duration::from_secs(24 * 60 * 60));
+            #[cfg(not(windows))]
+            let _ = exe;
+            crate::logging::line(&format!("update: restarting into Hytte {shown}"));
+            crate::window::quit();
+        }
+        Ok(None) => restore_offer(release),
+        Err(e) => notice(format!("The update didn't install: {e}"), Tone::Warn),
+    }
+}
+
+fn restore_offer(release: Release) {
+    OFFER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert(release);
+}
+
+static ENABLED: AtomicBool = AtomicBool::new(false);
+static AUTO_INSTALL: AtomicBool = AtomicBool::new(false);
+
+pub fn configure(general: &crate::config::General) {
+    ENABLED.store(general.check_updates, Ordering::Relaxed);
+    AUTO_INSTALL.store(general.auto_install_updates, Ordering::Relaxed);
+}
+
+fn auto_enabled_for(release: &Release) -> bool {
+    ENABLED.load(Ordering::Relaxed)
+        && AUTO_INSTALL.load(Ordering::Relaxed)
+        && !std::fs::read_to_string(skip_file()).is_ok_and(|tag| tag == release.tag)
+}
+
+fn auto_offer_pending() -> bool {
+    OFFER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(auto_enabled_for)
+}
+
+/// Check daily. Only retry idle installation between checks when a verified offer is pending.
+pub fn spawn_checker(
+    general: &crate::config::General,
+    ui: crossbeam_channel::Sender<crate::ui_state::UiEvent>,
+) {
+    let _ = UI.set(ui);
+    configure(general);
+    std::thread::spawn(|| {
+        const DAILY: Duration = Duration::from_secs(24 * 60 * 60);
+        const RETRY: Duration = Duration::from_secs(5 * 60);
+        let mut next_check = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let until_check = next_check.saturating_duration_since(std::time::Instant::now());
+            if !until_check.is_zero() {
+                let sleep = if auto_offer_pending() {
+                    until_check.min(RETRY)
+                } else {
+                    until_check
+                };
+                std::thread::sleep(sleep);
+            }
+            if std::time::Instant::now() >= next_check {
+                if ENABLED.load(Ordering::Relaxed) {
+                    check(false);
+                }
+                next_check = std::time::Instant::now() + DAILY;
+            }
+            if auto_offer_pending() && can_restart_automatically() {
+                run_install(true);
+            }
         }
     });
 }
@@ -538,27 +553,6 @@ pub fn check_now() {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn release_checksums_are_bound_to_the_selected_asset() {
-        let digest = "Aa".repeat(32);
-        let json = serde_json::json!({
-            "tag_name": "v2.0.1",
-            "assets": [
-                {"name": "hytte.exe", "browser_download_url": "x64", "digest": format!("sha256:{digest}") },
-                {"name": "hytte-arm64.exe", "browser_download_url": "arm64", "digest": "sha256:short" },
-            ]
-        });
-        let data = serde_json::to_vec(&json).unwrap();
-        assert_eq!(
-            release_from_json(&data, "hytte.exe").unwrap().digest,
-            Some(digest.to_lowercase())
-        );
-        assert_eq!(
-            release_from_json(&data, "hytte-arm64.exe").unwrap().digest,
-            None
-        );
-    }
 
     #[cfg(windows)]
     #[test]
@@ -635,53 +629,11 @@ mod tests {
     }
 
     #[test]
-    fn each_architecture_takes_its_own_asset() {
-        let body = br#"{"tag_name":"v1.8.0","assets":[
-            {"name":"hytte.exe","browser_download_url":"https://x/x64"},
-            {"name":"hytte-arm64.exe","browser_download_url":"https://x/arm"}]}"#;
-        assert_eq!(
-            release_from_json(body, "hytte.exe").unwrap().url,
-            "https://x/x64"
-        );
-        assert_eq!(
-            release_from_json(body, "hytte-arm64.exe").unwrap().url,
-            "https://x/arm"
-        );
-        // A release from before ARM64 builds offers an ARM64 install nothing.
-        let old =
-            br#"{"tag_name":"v1.7.0","assets":[{"name":"hytte.exe","browser_download_url":"u"}]}"#;
-        assert!(release_from_json(old, "hytte-arm64.exe")
-            .unwrap_err()
-            .contains("no hytte-arm64.exe"));
-        assert_eq!(
-            ASSET,
-            if cfg!(target_arch = "aarch64") {
-                "hytte-arm64.exe"
-            } else {
-                "hytte.exe"
-            }
-        );
-    }
-
-    #[test]
-    fn release_json_finds_the_exe_asset() {
-        let body = br#"{"tag_name":"v2.1.0","assets":[
-            {"name":"hytte-2.1.0-x64.zip","browser_download_url":"https://x/zip"},
-            {"name":"hytte.exe","browser_download_url":"https://x/exe"}]}"#;
-        assert_eq!(
-            release_from_json(body, "hytte.exe"),
-            Ok(Release {
-                tag: "v2.1.0".into(),
-                url: "https://x/exe".into(),
-                digest: None,
-                note: String::new(),
-            })
-        );
-        // Pre-1.0 releases only had the zip.
-        let old = br#"{"tag_name":"v1.3.0","assets":[{"name":"hytte-1.3.0-x64.zip","browser_download_url":"u"}]}"#;
-        assert!(release_from_json(old, "hytte.exe")
-            .unwrap_err()
-            .contains("no hytte.exe"));
-        assert!(release_from_json(b"<html>", "hytte.exe").is_err());
+    fn the_download_must_match_the_authenticated_digest() {
+        let file = std::env::temp_dir().join(format!("hytte-update-digest-{}", std::process::id()));
+        std::fs::write(&file, b"candidate").unwrap();
+        assert!(verify_digest(&file, &crate::registry::sha256_hex(b"candidate")).is_ok());
+        assert!(verify_digest(&file, &crate::registry::sha256_hex(b"modified")).is_err());
+        std::fs::remove_file(file).unwrap();
     }
 }

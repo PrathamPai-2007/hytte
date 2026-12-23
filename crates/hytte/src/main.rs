@@ -188,7 +188,7 @@ fn main() {
     config::spawn_watcher(ui_tx.clone());
     packs::spawn_watcher(ui_tx.clone());
     bluetooth::configure(cfg.moments.bluetooth, Some(ui_tx.clone()));
-    update::spawn_checker(cfg.general.check_updates, ui_tx.clone());
+    update::spawn_checker(&cfg.general, ui_tx.clone());
 
     let (drop_tx, drop_rx) = unbounded::<drop::DropJob>();
     drop::spawn_workers(drop_rx, ui_tx.clone());

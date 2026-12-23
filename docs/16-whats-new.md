@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. Each version ends with a short note for people who change Hytte.
 
+## 1.13.1
+
+- **Automatic updates are back.** Install this version manually once. Future releases can install automatically while your PC is idle. Hytte verifies a signed update manifest and the downloaded executable's SHA-256 digest before restarting. [Updating Hytte](../manual/08-updates-and-troubleshooting.md#updating)
+
 ## 1.13.0
 
 - **Countdown, Focus and Stopwatch.** Timer has its own pane. Run up to six countdowns alongside a focus session, pause or extend them individually, and record and copy stopwatch laps. [Timer and stopwatch](../manual/06-everyday-tools.md#timer-and-focus-sessions)

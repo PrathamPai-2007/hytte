@@ -4,7 +4,7 @@ You need **Windows 11 (22H2 or newer, 64-bit)**.
 
 ## Install
 
-1. Download `hytte.exe` for x64 or `hytte-arm64.exe` for ARM64 from the [manual release on GitHub](https://github.com/PrathamPai-2007/hytte/releases). For an existing installation, follow [Updating](08-updates-and-troubleshooting.md#updating).
+1. Download `hytte.exe` for x64 or `hytte-arm64.exe` for ARM64 from the [Windows release on GitHub](https://github.com/PrathamPai-2007/hytte/releases). For an existing installation, follow [Updating](08-updates-and-troubleshooting.md#updating).
 2. Put it in a permanent folder you can write to, such as `C:\Tools\Hytte`.
 3. Double-click it. The pill appears at the top of your screen and an icon appears in the tray.
 

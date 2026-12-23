@@ -66,8 +66,10 @@ pub struct General {
     pub finish_peek_secs: u64,
     /// Keep the pill out of screenshots, recordings and screen share.
     pub hide_from_capture: bool,
-    /// Look for a newer release on GitHub once a day and offer to install it. Read at startup.
+    /// Check the signed update feed once a day.
     pub check_updates: bool,
+    /// Install verified updates when the app and Windows session are idle.
+    pub auto_install_updates: bool,
     /// Global hotkey that opens Notes with the cursor ready, e.g. "Win+Alt+J". Empty = off.
     pub note_hotkey: String,
     pub search_hotkey: String,
@@ -231,6 +233,7 @@ impl Default for General {
             finish_peek_secs: 3,
             hide_from_capture: false,
             check_updates: true,
+            auto_install_updates: true,
             note_hotkey: String::new(),
             search_hotkey: DEFAULT_SEARCH_HOTKEY.into(),
             capture_hotkey: String::new(),
