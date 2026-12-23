@@ -86,6 +86,13 @@ try {
     $temp = Join-Path $env:TEMP "hytte-feed-$([Guid]::NewGuid().ToString('N'))"
     New-Item -ItemType Directory -Path $temp | Out-Null
     if (-not $Refresh) {
+        $checks = Invoke-GitHub @('api', "repos/$repo/commits/$Tag/check-runs?check_name=audit") |
+            ConvertFrom-Json
+        if (-not ($checks.check_runs | Where-Object {
+                    $_.name -ceq 'audit' -and $_.app.slug -eq 'github-actions' -and $_.conclusion -eq 'success'
+                })) {
+            throw "The tagged commit needs a successful dependency audit before promotion: $Tag."
+        }
         $run = Invoke-GitHub @('api', "repos/$repo/actions/runs/$RunId") | ConvertFrom-Json
         if ($run.path -cne '.github/workflows/release.yml' -or $run.event -cne 'workflow_dispatch' -or
             $run.head_branch -cne 'main' -or $run.conclusion -cne 'success') {
