@@ -22,7 +22,7 @@ The app logs update results in `hytte.log`. The download uses Windows' System32 
 
 ## Legacy updates and publishing
 
-Hytte 1.13.0 and earlier use GitHub's latest-release endpoint. That endpoint stays on 1.12.2. Existing users install 1.13.2 or newer once using the [manual upgrade instructions](../manual/08-updates-and-troubleshooting.md#updating).
+Hytte 1.13.0 and earlier use GitHub's latest-release endpoint. An older updater that requires a Windows signature can show the new release but will reject the unsigned executable. Install 1.13.2 or newer once using the [manual upgrade instructions](../manual/08-updates-and-troubleshooting.md#updating).
 
 The [release workflow](13-testing-and-release.md#how-a-release-is-built) builds unsigned executables. The release operator signs the separate feed using the local Windows signing key after comparing the published executables against the verified build. Expired manifests need renewal before apps can accept them again.
 

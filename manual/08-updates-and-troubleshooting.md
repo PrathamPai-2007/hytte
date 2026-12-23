@@ -4,6 +4,8 @@
 
 **Install Hytte 1.13.2 once to get automatic updates.** Hytte 1.13.0 and earlier need this manual upgrade. The Windows executables remain unsigned.
 
+If the old updater reports that the release has no trusted Hytte signature, use the manual steps below.
+
 From 1.13.2, portable installations check for updates and install verified releases automatically by default. Hytte waits until your PC has been idle for at least five minutes and no Hytte task or timer is active before restarting. Turn off **Install updates automatically** to keep receiving update offers. **Check for updates automatically** controls the background check. Both switches are in [Settings](07-settings.md). The tray's **Check for updates** works with either setting.
 
 If you installed through Scoop or WinGet, use that package manager when it carries the new version. To switch to a portable copy, quit Hytte and use the download instructions below in a folder you own.

@@ -15,7 +15,7 @@ on:
       previous_tag:
         description: Published release to test manual replacement from
         required: true
-        default: v1.12.2
+        default: v1.13.2
         type: string
 
 permissions:
@@ -171,7 +171,7 @@ jobs:
           $remote = gh api "repos/$repo/commits/$tag" --jq .sha
           if ($LASTEXITCODE -ne 0 -or $remote -ne $env:RELEASE_COMMIT) { throw 'The release tag changed after the build.' }
           $notes = 'Manual download. Quit Hytte, replace the existing executable with the matching x64 or ARM64 download, and start Hytte again. Keep the existing install filename. This release is unsigned.'
-          gh release create $tag @assets --repo $repo --verify-tag --draft --prerelease --latest=false --title "Hytte $tag (manual download)" --notes $notes
+          gh release create $tag @assets --repo $repo --verify-tag --draft --latest=false --title "Hytte $tag" --notes $notes
           if ($LASTEXITCODE -ne 0) { throw 'Could not create the draft.' }
           gh release download $tag --repo $repo --pattern '*' --dir uploaded
           if ($LASTEXITCODE -ne 0) { throw 'Could not retrieve the draft assets.' }
@@ -180,5 +180,5 @@ jobs:
               throw "Draft asset digest mismatch: $name"
             }
           }
-          Write-Host 'Draft verified. Publish as a pre-release after reviewing the notes.'
-          ('After publishing the pre-release, run `./scripts/update-feed.ps1 {0} -RunId {1} -Publish` from the Windows signing account.' -f $tag, $env:GITHUB_RUN_ID) >> $env:GITHUB_STEP_SUMMARY
+          Write-Host 'Draft verified. Publish as the latest release after reviewing the notes.'
+          ('After publishing the release, run `./scripts/update-feed.ps1 {0} -RunId {1} -Publish` from the Windows signing account.' -f $tag, $env:GITHUB_RUN_ID) >> $env:GITHUB_STEP_SUMMARY

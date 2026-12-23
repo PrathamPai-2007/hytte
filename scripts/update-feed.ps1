@@ -53,8 +53,8 @@ try {
     $signer = New-Object System.Security.Cryptography.ECDsaCng($key)
     $signer.HashAlgorithm = [System.Security.Cryptography.CngAlgorithm]::Sha256
     $release = Invoke-GitHub @('api', "repos/$repo/releases/tags/$Tag") | ConvertFrom-Json
-    if ($release.draft -or -not $release.prerelease -or $release.tag_name -cne $Tag) {
-        throw 'Publish the verified draft as a GitHub pre-release before signing the feed.'
+    if ($release.draft -or $release.prerelease -or $release.tag_name -cne $Tag) {
+        throw 'Publish the verified draft as a regular GitHub release before signing the feed.'
     }
     $endpoint = "repos/$repo/contents/windows.json"
     $current = $null

@@ -77,11 +77,11 @@ Anything needing a real desktop beyond the smoke test above: drawing, hover timi
 
 ## How a release is built
 
-Windows executables remain unsigned. Publish them as GitHub pre-releases so older updaters keep seeing 1.12.2. Starting with 1.13.2, Hytte reads a separate signed update feed. The Scoop and WinGet manifests are managed independently.
+Windows executables remain unsigned. Publish stable builds as regular GitHub releases. Starting with 1.13.2, Hytte reads a separate signed update feed. The Scoop and WinGet manifests are managed independently.
 
 - **`ci.yml`** checks the Cargo source version and the published package manifests independently, then runs formatting, linting, tests, platform smoke tests and the dependency audit.
 - **`release.yml`** builds the existing tag on native x64 and ARM64 runners. It checks the executable versions, runs the tests and smoke tests, and creates a ZIP per architecture containing the tested binary as `hytte.exe`. A tag push uploads CI artifacts.
-- Dispatch **release** from `main` with the existing tag and the published previous tag. Both runners test replacing the previous executable in an isolated portable installation. With **draft** enabled, the workflow uploads the four assets to a pre-release draft and downloads them again to compare their SHA-256 hashes.
+- Dispatch **release** from `main` with the existing tag and the published previous tag. Both runners test replacing the previous executable in an isolated portable installation. With **draft** enabled, the workflow uploads the four assets to a draft and downloads them again to compare their SHA-256 hashes.
 
 ### Cutting a release
 
@@ -91,7 +91,7 @@ git push origin main v1.13.3
 gh workflow run release.yml --ref main -f tag=v1.13.3 -f previous_tag=v1.13.2 -f draft=true
 ```
 
-`release.ps1` expects a clean `main` synchronized with the remote. Use the dispatch command alone for an existing tag. Review the successful workflow and attach the installation instructions and changelog to the draft. Publish it as a pre-release with `gh release edit v1.13.3 --draft=false --prerelease --latest=false`. Check that GitHub's latest release is still 1.12.2. On the Windows release account, promote the published tag with `./scripts/update-feed.ps1 v1.13.3 -RunId <successful-dispatch-run-id> -Publish`. The script requires a successful dependency audit for the tag and compares both public executables to the build artifacts before signing the manifest. Smoke-test the published feed with `hytte __update` from a debug build.
+`release.ps1` expects a clean `main` synchronized with the remote. Use the dispatch command alone for an existing tag. Review the successful workflow and attach the installation instructions and changelog to the draft. Publish it with `gh release edit v1.13.3 --draft=false --prerelease=false --latest` and verify the Latest badge. On the Windows release account, promote the published tag with `./scripts/update-feed.ps1 v1.13.3 -RunId <successful-dispatch-run-id> -Publish`. The script requires a successful dependency audit for the tag and compares both public executables to the build artifacts before signing the manifest. Smoke-test the published feed with `hytte __update` from a debug build.
 
 The release account's non-exportable CNG key signs manifests locally. The public key is pinned in `crates/hytte/src/update-key.b64`. Run `./scripts/update-feed.ps1 -InitializeKey` to initialize a release account and print its public key. Losing access to the pinned private key requires a new manual migration to a build that pins a replacement. If no release goes out for 180 days, renew the current feed with `./scripts/update-feed.ps1 <current-tag> -Refresh -Publish` before expiry. Refresh checks that both executables still match the existing signature.
 
