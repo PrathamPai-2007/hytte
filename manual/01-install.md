@@ -5,10 +5,10 @@ You need **Windows 11 (22H2 or newer, 64-bit)**.
 ## Install
 
 1. Download `hytte.exe` for x64 or `hytte-arm64.exe` for ARM64 from the [manual release on GitHub](https://github.com/PrathamPai-2007/hytte/releases). For an existing installation, follow [Updating](08-updates-and-troubleshooting.md#updating).
-2. Put it somewhere permanent that you can write to, such as `C:\Tools\Hytte\hytte.exe`. Avoid `Program Files`, because Hytte can't update itself there.
+2. Put it in a permanent folder you can write to, such as `C:\Tools\Hytte`.
 3. Double-click it. The pill appears at the top of your screen and an icon appears in the tray.
 
-**On ARM?** Download `hytte-arm64.exe` instead (the in-app updater picks the right one itself). **Using Scoop?** `scoop bucket add hytte https://github.com/PrathamPai-2007/hytte` then `scoop install hytte`; update with `scoop update hytte` (Hytte then doesn't update itself).
+**Using Scoop?** The bucket serves 1.12.2. Run `scoop bucket add hytte https://github.com/PrathamPai-2007/hytte` and then `scoop install hytte`.
 
 Windows may warn you the first time, because `hytte.exe` isn't code-signed. Choose **More info**, then **Run anyway**.
 

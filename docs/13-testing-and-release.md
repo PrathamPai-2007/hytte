@@ -73,7 +73,7 @@ Anything needing a real desktop beyond the smoke test above: drawing, hover timi
 2. A manual pass over every scene, on a high-DPI monitor if you have one (the snapshot test is a quick first look).
 3. Run `cargo build --release -p hytte` and `./scripts/smoke.ps1 -Out target/smoke.json`. Keep the result with the candidate and record any intermittent failures alongside reruns. See the [smoke test](#the-smoke-test-and-the-perf-gate) and [performance measurements](12-performance.md#measuring).
 4. `./scripts/pack-index.ps1 -Check` if you touched `examples/panes` ([section 18](18-agent-control-and-registry.md#publishing-a-pack)).
-5. `scripts/release.ps1 <version>` (below): bumps the version everywhere, runs step 1 and a release build, commits and tags. The tag must match: the release job refuses a tag whose exe reports another version, since the in-app updater would refuse that download too.
+5. `scripts/release.ps1 <version>` (below) bumps the source version, runs checks and a release build, commits and tags. The release workflow requires both executables to report that version.
 
 ## How a release is built
 
