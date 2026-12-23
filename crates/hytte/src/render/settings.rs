@@ -5,6 +5,7 @@ use super::*;
 pub(super) struct PackRow {
     text: String,
     action: Option<Action>,
+    trailing: Option<(&'static str, Action)>,
     pub height: f32,
 }
 
@@ -13,16 +14,69 @@ impl Renderer {
         let button = |text: String, action| PackRow {
             text,
             action: Some(action),
+            trailing: None,
             height: 34.0,
         };
         let paragraph = |text: &str| PackRow {
             text: text.into(),
             action: None,
+            trailing: None,
             height: self.wrapped_h(text, width - 44.0) + 12.0,
         };
         let mut rows = Vec::new();
         if let Some(status) = &packs.status {
             rows.push(paragraph(status));
+        }
+        let filter = !PackBrowser::TERMS.contains(query);
+        for (name, version) in packs
+            .installed
+            .iter()
+            .filter(|(name, _)| !filter || name.to_lowercase().contains(query))
+        {
+            let local = version.is_empty();
+            let title = if local {
+                format!("{name} · Local pane")
+            } else {
+                format!("{name} {version} · Installed")
+            };
+            let in_store = packs
+                .index
+                .as_ref()
+                .is_some_and(|index| index.iter().any(|e| e.name == *name));
+            let confirming = packs.confirm_remove.as_ref() == Some(name);
+            rows.push(PackRow {
+                text: title,
+                action: (in_store && !packs.busy).then(|| Action::PackInfo(name.clone())),
+                trailing: (!packs.busy && !confirming)
+                    .then(|| ("Uninstall…", Action::ConfirmUninstallPack(name.clone()))),
+                height: 38.0,
+            });
+            if packs.selected.as_ref() == Some(name) {
+                if let Some(detail) = &packs.detail {
+                    rows.push(paragraph(detail));
+                }
+            }
+            if packs.busy {
+                continue;
+            }
+            if confirming {
+                rows.push(paragraph(if local {
+                    "Remove this pane and move its folder to the pane archive?"
+                } else {
+                    "Remove the installed pack files and keep your own files?"
+                }));
+                rows.push(button(
+                    format!("Uninstall {name}"),
+                    Action::UninstallPack(name.clone()),
+                ));
+                rows.push(button("Cancel".into(), Action::CancelUninstallPack));
+            }
+        }
+        if matches!(query, "installed" | "uninstall" | "remove" | "archive") {
+            if rows.is_empty() {
+                rows.push(paragraph("No installed panes match."));
+            }
+            return rows;
         }
         let Some(index) = &packs.index else {
             if !packs.busy {
@@ -30,32 +84,28 @@ impl Renderer {
             }
             return rows;
         };
-        let filter = !"panes pane packs browse store".contains(query);
         for entry in index
             .iter()
+            .filter(|e| {
+                !packs
+                    .installed
+                    .keys()
+                    .any(|name| name.eq_ignore_ascii_case(&e.name))
+            })
             .filter(|e| !filter || PackBrowser::matches(e, query))
         {
-            let installed = packs.installed.contains(&entry.name);
-            let name = if installed {
-                format!("{} {}  ·  Installed", entry.name, entry.version)
-            } else {
-                format!("{} {}", entry.name, entry.version)
-            };
+            let name = format!("{} {}", entry.name, entry.version);
             let selected = packs.selected.as_deref() == Some(&entry.name);
-            if packs.busy {
-                rows.push(paragraph(&name));
-            } else {
-                rows.push(button(name, Action::PackInfo(entry.name.clone())));
-            }
+            rows.push(PackRow {
+                text: name,
+                action: (!packs.busy).then(|| Action::PackInfo(entry.name.clone())),
+                trailing: (!packs.busy)
+                    .then(|| ("Install", Action::InstallPack(entry.name.clone()))),
+                height: 38.0,
+            });
             if selected {
                 if let Some(detail) = &packs.detail {
                     rows.push(paragraph(detail));
-                    if !packs.busy && !installed {
-                        rows.push(button(
-                            "Install".into(),
-                            Action::InstallPack(entry.name.clone()),
-                        ));
-                    }
                 }
             }
         }
@@ -67,13 +117,14 @@ impl Renderer {
 
     pub(super) fn draw_pack_rows(&self, rows: &[PackRow], mut y: f32, width: f32) {
         for row in rows {
+            let label_w = width - if row.trailing.is_some() { 116.0 } else { 0.0 };
             let interactive = if let Some(action) = &row.action {
-                let hovered = self.hit(0.0, y, width, row.height, action.clone());
+                let hovered = self.hit(0.0, y, label_w, row.height, action.clone());
                 if hovered {
                     self.fill_rr(
                         6.0,
                         y + 2.0,
-                        width - 12.0,
+                        label_w - 12.0,
                         row.height - 4.0,
                         10.0,
                         self.cc(self.fg(), 0.06),
@@ -93,10 +144,21 @@ impl Renderer {
                 format,
                 22.0,
                 y + inset,
-                width - 44.0,
+                label_w - 44.0,
                 row.height - inset,
                 self.cc(color, 0.95),
             );
+            if let Some((label, action)) = &row.trailing {
+                self.button(
+                    label,
+                    width - 116.0,
+                    y + 6.0,
+                    94.0,
+                    26.0,
+                    self.accent.get(),
+                    action.clone(),
+                );
+            }
             y += row.height;
         }
     }

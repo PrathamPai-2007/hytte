@@ -394,6 +394,8 @@ mod tests {
                 name: "existing.txt".into(),
                 is_dir: false,
                 owned: true,
+                pinned: false,
+                collection: None,
             }])
             .unwrap(),
         )
@@ -411,6 +413,8 @@ mod tests {
                     name: "restored.txt".into(),
                     is_dir: false,
                     owned: true,
+                    pinned: false,
+                    collection: None,
                 },
                 content: Some(encode(b"portable")),
             }]),

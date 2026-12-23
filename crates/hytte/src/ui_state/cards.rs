@@ -12,6 +12,7 @@ pub enum ChipAction {
     WelcomeHotkeys,
     WelcomeTimer,
     SetReminder(u64, Option<u32>),
+    EditReminder(u64),
     BatchDetails,
     BatchFolder(PathBuf),
     /// Open a link (a meeting, a page).

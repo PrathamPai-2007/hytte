@@ -10,7 +10,7 @@ impl Ui {
         if let Some(t) = self.shared.ticker.get() {
             t.unpark();
         }
-        post(WM_TICK);
+        self.shared.request_frame();
     }
 
     pub(super) fn sentinel(&self) -> bool {

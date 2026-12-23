@@ -18,6 +18,10 @@ The 120 Hz values were measured on December 15, 2026, using a 1.11.1 development
 
 Skipping the TCP table size query did not improve end-to-end idle CPU in these samples, so the experiment was reverted. Windows Performance Recorder could not start a CPU profile under the system's profiling policy. The cause of the idle overrun remains open.
 
+Set `HYTTE_WORKER_PERF=1` on an isolated Hytte instance to log wake counts and thread CPU time for ports and resource scanning, media, privacy, battery and calendar. Each instrumented worker emits a line at its next wake after a 15-second interval. A worker with no wake in the measurement window can have no line. Use a sufficiently long sample for workers with infrequent safety polls.
+
+The 1.13.0 same-build test used two 15-second runs per scene at 120 Hz. Collapsed task CPU went from 4.786% and 5.622% of one core at 30 Hz to 2.290% and 2.810% at 15 Hz, with zero missed frames in these samples. Hover, transitions and waiting requests retain their existing cadence. Repeat this comparison with `scripts/ui-perf.ps1 -ComparePacing` and the same executable for both paths.
+
 `scripts/smoke.ps1` measures startup, idle CPU and private memory on the built exe. CI uses the limits in `scripts/perf-baseline.json` ([section 13](13-testing-and-release.md#the-smoke-test-and-the-perf-gate)). The 1.9.3 smoke run measured about 0.1 s to open the pipe, 0.2–0.5 % of one core at idle, and 17 MiB of private memory. The historical 1.7.0 figure was 10.1 MiB of private memory after the working-set trim.
 
 Release builds use `lto = true` and `codegen-units = 1` (root `Cargo.toml`).

@@ -285,7 +285,11 @@ impl Model {
     /// first, then playing music beside a task. Expanded scenes show these as panels instead.
     pub fn bubble(&self, scene: Scene) -> Option<Bubble> {
         match scene {
-            Scene::CompactTask | Scene::CompactMedia if self.timer.is_some() => Some(Bubble::Timer),
+            Scene::CompactTask | Scene::CompactMedia
+                if self.timer.is_some() || !self.countdowns.is_empty() =>
+            {
+                Some(Bubble::Timer)
+            }
             Scene::CompactTask if self.media.as_ref().is_some_and(|m| m.playing) => {
                 Some(Bubble::Media)
             }
@@ -345,7 +349,7 @@ impl Model {
         if self.panes.tasks && (self.shell_count() > 0 || !self.ports.is_empty()) {
             v.push(Panel::Tasks);
         }
-        if self.panes.timer && self.timer.is_some() {
+        if self.panes.timer {
             v.push(Panel::Timer);
         }
         if self.panes.power && self.power.is_some() {
@@ -502,12 +506,22 @@ impl Model {
         {
             return Scene::ExpCharge;
         }
-        if self.visible_count() > 0 {
+        if self.compact_minimal {
+            Scene::Idle
+        } else if self.visible_count() > 0 {
             Scene::CompactTask
         } else if self.media.as_ref().is_some_and(|m| m.playing) {
             Scene::CompactMedia
         } else {
             Scene::Idle
+        }
+    }
+
+    pub fn idle_badges(&self) -> u8 {
+        if self.compact_minimal {
+            0
+        } else {
+            u8::from(!self.ports.is_empty()) + u8::from(!self.shelf.is_empty())
         }
     }
 
@@ -543,10 +557,14 @@ impl Model {
         match scene {
             Scene::Sentinel => (96.0, 2.5),
             Scene::Idle => {
-                let chips = (!self.ports.is_empty()) as u8 + (!self.shelf.is_empty()) as u8;
+                let chips = self.idle_badges();
+                let idle_width = match self.idle_width {
+                    0 => 120.0,
+                    width => f64::from(width.clamp(96, 200)),
+                };
                 let w = match (chips, self.privacy_active()) {
-                    (0, false) => 120.0,
-                    (0, true) => 150.0,
+                    (0, false) => idle_width,
+                    (0, true) => idle_width.max(150.0),
                     (n, p) => 64.0 + 58.0 * n as f64 + if p { 34.0 } else { 0.0 },
                 };
                 (w + if self.mic_muted { LOCK_W as f64 } else { 0.0 }, 24.0)
@@ -561,11 +579,11 @@ impl Model {
             Scene::ExpNotes | Scene::ExpTodo => (380.0, self.jot_h(scene) + tab),
             Scene::ExpWeather => (380.0, self.weather_h() + tab),
             Scene::ExpAsk => (380.0, self.ask_h() + tab),
-            Scene::ExpInbox => (460.0, self.inbox_height() + tab),
+            Scene::ExpInbox => (392.0, self.inbox_height() + tab),
             #[cfg(windows)]
-            Scene::ExpSearch => (400.0, crate::render::search::height(self) + tab),
+            Scene::ExpSearch => (450.0, crate::render::search::height(self) + tab),
             #[cfg(not(windows))]
-            Scene::ExpSearch => (400.0, 281.0 + tab),
+            Scene::ExpSearch => (450.0, 281.0 + tab),
             Scene::ExpProjects => (380.0, 297.0 + tab),
             Scene::ExpAi => (380.0, self.ai_card_h()),
             Scene::ExpScript(i) => (380.0, self.script_h(i) + tab),
@@ -584,8 +602,17 @@ impl Model {
             Scene::ExpTimerDone => (380.0, 114.0),
             Scene::ExpCharge => (300.0, 52.0),
             // Running: ring + controls. Not running: the setup card.
-            Scene::ExpTimer if self.timer.is_some() => (380.0, 85.0 + tab),
-            Scene::ExpTimer => (380.0, 184.0 + tab),
+            Scene::ExpTimer if self.timer_view == TimerView::Stopwatch => (
+                380.0,
+                140.0 + 22.0 * self.stopwatch.laps.len().min(4) as f64 + tab,
+            ),
+            Scene::ExpTimer if self.timer_view == TimerView::Countdowns => (
+                380.0,
+                100.0 + 27.0 * self.countdowns.len().max(2) as f64 + tab,
+            ),
+            Scene::ExpTimer if self.timer.is_some() => (380.0, 148.0 + tab),
+            Scene::ExpTimer => (380.0, 183.0 + tab),
+            Scene::ExpShelf if self.shelf_preview_item().is_some() => (380.0, 270.0 + tab),
             Scene::ExpShelf => (
                 380.0,
                 self.shelf_tiles_h()

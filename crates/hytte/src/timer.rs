@@ -24,6 +24,8 @@ impl TimerKind {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Timer {
     pub kind: TimerKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     pub total_ms: u64,
     /// Unix epoch ms.
     pub ends_ms: u64,
@@ -43,6 +45,7 @@ impl Timer {
         let total_ms = minutes.max(1) as u64 * 60_000;
         Self {
             kind,
+            label: None,
             total_ms,
             ends_ms: now + total_ms,
             paused_ms: None,
@@ -72,6 +75,69 @@ impl Timer {
 }
 
 /// "m:ss", or "h:mm:ss" past an hour. Rounds up so 0:00 only shows at the end.
+#[derive(Default)]
+pub struct Stopwatch {
+    started: Option<std::time::Instant>,
+    elapsed: std::time::Duration,
+    pub laps: Vec<std::time::Duration>,
+}
+
+impl Stopwatch {
+    pub fn running(&self) -> bool {
+        self.started.is_some()
+    }
+
+    pub fn elapsed(&self, now: std::time::Instant) -> std::time::Duration {
+        self.elapsed
+            + self.started.map_or(std::time::Duration::ZERO, |start| {
+                now.saturating_duration_since(start)
+            })
+    }
+
+    pub fn toggle(&mut self, now: std::time::Instant) {
+        if self.running() {
+            self.elapsed = self.elapsed(now);
+            self.started = None;
+        } else {
+            self.started = Some(now);
+        }
+    }
+
+    pub fn lap(&mut self, now: std::time::Instant) {
+        if self.running() && self.laps.len() < 100 {
+            self.laps.push(self.elapsed(now));
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn stopwatch_laps_exclude_paused_time() {
+    use std::time::{Duration, Instant};
+    let now = Instant::now();
+    let at = |seconds| now + Duration::from_secs(seconds);
+    let mut stopwatch = Stopwatch::default();
+    stopwatch.toggle(now);
+    stopwatch.lap(at(2));
+    stopwatch.toggle(at(3));
+    stopwatch.lap(at(9));
+    stopwatch.toggle(at(10));
+    stopwatch.lap(at(12));
+    assert_eq!(
+        stopwatch.laps,
+        [Duration::from_secs(2), Duration::from_secs(5)]
+    );
+    assert_eq!(stopwatch.elapsed(at(13)), Duration::from_secs(6));
+}
+
+pub fn stopwatch_time(elapsed: std::time::Duration) -> String {
+    format!(
+        "{}.{:02}",
+        fmt(elapsed.as_secs() * 1000),
+        elapsed.subsec_millis() / 10
+    )
+}
+
 pub fn fmt(ms: u64) -> String {
     let s = ms.div_ceil(1000);
     if s >= 3600 {
@@ -134,19 +200,68 @@ fn path() -> std::path::PathBuf {
     crate::config::data_dir().join("timer.json")
 }
 
-pub fn save(t: Option<&Timer>) {
-    match t.and_then(|t| serde_json::to_string(t).ok()) {
-        Some(s) => {
-            let _ = crate::setup::write_file(&path(), s.as_bytes());
-        }
-        None => {
-            let _ = std::fs::remove_file(path());
-        }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Countdown {
+    pub id: u64,
+    pub timer: Timer,
+}
+
+#[derive(Serialize, Deserialize)]
+struct TimerFile {
+    version: u8,
+    primary: Option<Timer>,
+    countdowns: Vec<Countdown>,
+}
+
+pub fn save(primary: Option<&Timer>, countdowns: &[Countdown]) {
+    let file = TimerFile {
+        version: 1,
+        primary: primary.cloned(),
+        countdowns: countdowns.to_vec(),
+    };
+    if let Err(err) = serde_json::to_vec(&file)
+        .map_err(std::io::Error::other)
+        .and_then(|bytes| crate::setup::write_file(&path(), &bytes))
+    {
+        crate::logging::line(&format!("Could not save timers: {err}"));
     }
 }
 
-pub fn load() -> Option<Timer> {
-    serde_json::from_str(&std::fs::read_to_string(path()).ok()?).ok()
+fn decode_timers(bytes: &[u8]) -> Option<(Option<Timer>, Vec<Countdown>)> {
+    if let Ok(file) = serde_json::from_slice::<TimerFile>(bytes) {
+        return (file.version == 1).then_some((file.primary, file.countdowns));
+    }
+    let legacy = serde_json::from_slice::<Timer>(bytes).ok()?;
+    Some((Some(legacy), Vec::new()))
+}
+
+#[cfg(test)]
+#[test]
+fn timer_file_migrates_a_paused_focus_and_round_trips_concurrent_countdowns() {
+    let legacy = br#"{"kind":"Focus","total_ms":1500000,"ends_ms":1700000,"paused_ms":500000}"#;
+    let (primary, countdowns) = decode_timers(legacy).unwrap();
+    assert!(countdowns.is_empty());
+    assert_eq!(primary.as_ref().unwrap().paused_ms, Some(500000));
+    assert_eq!(primary.as_ref().unwrap().label, None);
+    let mut timer = Timer::start(TimerKind::Plain, 5, 1000);
+    timer.label = Some("Tea".into());
+    let file = TimerFile {
+        version: 1,
+        primary,
+        countdowns: vec![Countdown { id: 7, timer }],
+    };
+    let (primary, countdowns) = decode_timers(&serde_json::to_vec(&file).unwrap()).unwrap();
+    assert_eq!(primary.unwrap().kind, TimerKind::Focus);
+    assert_eq!(countdowns[0].id, 7);
+    assert_eq!(countdowns[0].timer.label.as_deref(), Some("Tea"));
+    assert_eq!(countdowns[0].timer.remaining_ms(1000), 300_000);
+}
+
+pub fn load() -> (Option<Timer>, Vec<Countdown>) {
+    std::fs::read(path())
+        .ok()
+        .and_then(|bytes| decode_timers(&bytes))
+        .unwrap_or_default()
 }
 
 /// One alarm phrase: a soft rising chord of three bell notes (C5, E5, G5, a quiet octave
@@ -194,27 +309,59 @@ pub fn chime_wav() -> Vec<u8> {
 }
 
 /// Start (looping) or stop the alarm.
-pub fn ring(on: bool) {
+#[cfg(windows)]
+pub fn play_wav(path: &str, looped: bool) -> bool {
+    use windows::Win32::Media::Audio::{
+        PlaySoundW, SND_ASYNC, SND_FILENAME, SND_LOOP, SND_NODEFAULT, SND_NOSTOP,
+    };
+    let path = std::path::Path::new(path);
+    if !path.is_absolute()
+        || !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
+    {
+        return false;
+    }
+    let flags =
+        SND_ASYNC | SND_FILENAME | SND_NODEFAULT | if looped { SND_LOOP } else { SND_NOSTOP };
+    let path = windows::core::HSTRING::from(path.as_os_str());
+    unsafe { PlaySoundW(&path, None, flags).as_bool() }
+}
+
+#[cfg(windows)]
+pub fn play_chime(looped: bool) {
+    use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_LOOP, SND_MEMORY, SND_NOSTOP};
+    static WAV: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let wav = WAV.get_or_init(chime_wav);
+    unsafe {
+        let _ = PlaySoundW(
+            windows::core::PCWSTR(wav.as_ptr() as *const u16),
+            None,
+            SND_MEMORY | SND_ASYNC | if looped { SND_LOOP } else { SND_NOSTOP },
+        );
+    }
+}
+
+pub fn ring(on: bool, sound_file: &str) {
     #[cfg(windows)]
     {
-        use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_LOOP, SND_MEMORY};
-        static WAV: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-        unsafe {
-            if on {
-                let w = WAV.get_or_init(chime_wav);
-                let _ = PlaySoundW(
-                    windows::core::PCWSTR(w.as_ptr() as *const u16),
+        if on {
+            if !play_wav(sound_file, true) {
+                play_chime(true);
+            }
+        } else {
+            unsafe {
+                let _ = windows::Win32::Media::Audio::PlaySoundW(
+                    windows::core::PCWSTR::null(),
                     None,
-                    SND_MEMORY | SND_ASYNC | SND_LOOP,
+                    Default::default(),
                 );
-            } else {
-                let _ = PlaySoundW(windows::core::PCWSTR::null(), None, Default::default());
             }
         }
     }
     #[cfg(not(windows))]
     {
-        let _ = on;
+        let _ = (on, sound_file);
     }
 }
 

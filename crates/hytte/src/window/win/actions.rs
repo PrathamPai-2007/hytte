@@ -96,7 +96,11 @@ impl Ui {
             | Action::RetrySettings
             | Action::BrowsePacks
             | Action::PackInfo(_)
-            | Action::InstallPack(_) => {}
+            | Action::InstallPack(_)
+            | Action::ConfirmUninstallPack(_)
+            | Action::UninstallPack(_)
+            | Action::CancelUninstallPack
+            | Action::SearchExample(_) => {}
             Action::DismissTask(id) => self.model.dismiss_task(&id),
             Action::DismissChip => {
                 let was_ask = self.model.chip.as_ref().is_some_and(|c| {
@@ -115,7 +119,7 @@ impl Ui {
                     self.show_ask(Instant::now());
                 }
             }
-            Action::Chip(a) => self.chip_action(a),
+            Action::Chip(a) => self.chip_action(hwnd, a),
             Action::CopyClip(i) => {
                 if let Some(t) = self.model.clips.get(i).map(str::to_owned) {
                     // Hytte's own write: on_clipboard skips it, so it is not recorded again.
@@ -152,6 +156,59 @@ impl Ui {
                 self.script_refresh(hwnd);
             }
             Action::CopyText(s) => set_clipboard(hwnd, &s),
+            Action::SearchCalculation(Some(value)) | Action::SearchCurrency(value, _) => {
+                set_clipboard(hwnd, &value);
+            }
+            Action::SearchCalculation(None) | Action::SearchStatus(_) => {}
+            Action::SearchCapture(kind, text, reminder) => {
+                let wall = crate::timer::now_ms();
+                let deadline = reminder.map(|time| time.deadline(wall));
+                let (label, tone) = if deadline.is_some_and(|time| time <= wall) {
+                    ("Reminder time has passed", crate::ui_state::Tone::Warn)
+                } else if let Some(id) = self.model.jot.add(kind, &text, true, wall) {
+                    if deadline.is_some() {
+                        self.model.jot.set_reminder_schedule(
+                            id,
+                            deadline,
+                            reminder.and_then(crate::jot::ReminderTime::repeat),
+                        );
+                    }
+                    self.model.jot_dirty = true;
+                    (
+                        match (kind, deadline) {
+                            (_, Some(_)) => "Reminder scheduled",
+                            (crate::jot::Kind::Note, _) => "Note saved",
+                            (crate::jot::Kind::Todo, _) => "To-do added",
+                        },
+                        crate::ui_state::Tone::Done,
+                    )
+                } else {
+                    ("Could not save item", crate::ui_state::Tone::Warn)
+                };
+                let now = Instant::now();
+                let mut chip = Chip::new(label, now);
+                chip.tone = tone;
+                self.model.interrupt(chip, now);
+            }
+            Action::SearchSchedule(id, time) => {
+                let wall = crate::timer::now_ms();
+                let deadline = time.deadline(wall);
+                let saved = deadline > wall
+                    && self
+                        .model
+                        .jot
+                        .set_reminder_schedule(id, Some(deadline), time.repeat());
+                self.model.jot_dirty |= saved;
+                let (label, tone) = if saved {
+                    ("Reminder scheduled", crate::ui_state::Tone::Done)
+                } else {
+                    ("Could not schedule reminder", crate::ui_state::Tone::Warn)
+                };
+                let now = Instant::now();
+                let mut chip = Chip::new(label, now);
+                chip.tone = tone;
+                self.model.interrupt(chip, now);
+            }
             Action::OpenPath(p) => {
                 let _ = std::process::Command::new("explorer").arg(p).spawn();
             }
@@ -184,9 +241,19 @@ impl Ui {
             Action::InboxFilter(filter) => {
                 self.model.inbox.filter = filter;
                 self.model.inbox.first = 0;
+                self.model.inbox.expanded = None;
+            }
+            Action::InboxPin(key) => self.model.inbox.toggle_pin(&key),
+            Action::InboxSnooze(key) => {
+                self.model.inbox.toggle_snooze(&key, crate::timer::now_ms())
+            }
+            Action::InboxGroup(key) => {
+                self.model.inbox.expanded =
+                    (self.model.inbox.expanded.as_ref() != Some(&key)).then_some(key);
             }
             Action::ClearInbox(key) => self.model.inbox.clear(key.as_ref(), Instant::now()),
             Action::UndoInbox => self.model.inbox.undo(Instant::now()),
+            Action::MarkInboxRead => self.model.inbox.unread = false,
             Action::CopyInboxError(key) => {
                 if let Some(error) = self
                     .model
@@ -260,7 +327,7 @@ impl Ui {
             Action::InboxFile(path, shelve) => {
                 if path.is_file() {
                     if shelve {
-                        self.chip_action(ChipAction::Shelve(path));
+                        self.chip_action(hwnd, ChipAction::Shelve(path));
                     } else {
                         self.run_action(hwnd, Action::OpenPath(path));
                         return;
@@ -306,14 +373,31 @@ impl Ui {
             Action::SearchShelf(id) => {
                 self.model.browsed_pane = Some(Panel::Shelf);
                 self.select_panel(Panel::Shelf);
+                self.model
+                    .choose_shelf_filter(crate::ui_state::ShelfFilter::All);
+                let index = self.model.shelf_items().position(|item| item.id == id);
                 self.model.shelf_sel = Some(id);
-                if let Some(index) = self.model.shelf.iter().position(|item| item.id == id) {
+                if let Some(index) = index {
                     self.model.shelf_off = index;
                 }
                 self.hover = true;
             }
+            Action::SearchTodo(id) => {
+                let index = self
+                    .model
+                    .panes
+                    .todo
+                    .then(|| self.model.jot.todos().iter().position(|item| item.id == id))
+                    .flatten();
+                if let Some(index) = index {
+                    self.select_panel(Panel::Todo);
+                    self.model.jot_first = index;
+                    self.hover = true;
+                }
+            }
             Action::SearchInbox(key) => {
                 self.run_action(hwnd, Action::OpenInbox(false));
+                self.model.inbox.reveal(&key);
                 let index = self
                     .model
                     .inbox_rows()
@@ -331,6 +415,10 @@ impl Ui {
             }
             Action::SearchResult(action) => {
                 self.activate_search(hwnd, *action);
+                return;
+            }
+            Action::SearchSecondary(action) => {
+                self.activate_search_secondary(hwnd, *action);
                 return;
             }
             Action::SearchFocus(minutes) => {
@@ -585,19 +673,28 @@ impl Ui {
                     })
                 {
                     let now = Instant::now();
-                    let mut chip = Chip::new("Remind me in…", now);
-                    chip.note = item
-                        .remind_ms
-                        .map(|when| format!("Scheduled for {}", crate::timer::clock(when)));
-                    chip.extra = vec![
-                        ("15 min".into(), ChipAction::SetReminder(id, Some(15))),
-                        ("1 hour".into(), ChipAction::SetReminder(id, Some(60))),
-                        ("1 day".into(), ChipAction::SetReminder(id, Some(1440))),
-                    ];
-                    if item.remind_ms.is_some() {
-                        chip.extra
-                            .push(("Off".into(), ChipAction::SetReminder(id, None)));
-                    }
+                    let mut chip = Chip::new("To-do reminder", now);
+                    chip.note = item.remind_ms.map(|when| {
+                        let time = item
+                            .remind_repeat
+                            .map_or(crate::jot::ReminderTime::At(when), |repeat| {
+                                crate::jot::ReminderTime::RepeatingAt(when, repeat)
+                            });
+                        time.preview(crate::timer::now_ms())
+                    });
+                    chip.extra = if item.remind_ms.is_some() {
+                        vec![
+                            ("Edit".into(), ChipAction::EditReminder(id)),
+                            ("Off".into(), ChipAction::SetReminder(id, None)),
+                        ]
+                    } else {
+                        vec![
+                            ("15 min".into(), ChipAction::SetReminder(id, Some(15))),
+                            ("1 hour".into(), ChipAction::SetReminder(id, Some(60))),
+                            ("1 day".into(), ChipAction::SetReminder(id, Some(1440))),
+                            ("Custom".into(), ChipAction::EditReminder(id)),
+                        ]
+                    };
                     self.model.interrupt(chip, now);
                 }
             }
@@ -650,7 +747,7 @@ impl Ui {
             Action::Seek => crate::media::control(crate::media::Cmd::Toggle),
             Action::CycleAwake => self.model.awake = self.model.awake.next(Instant::now()),
             Action::OpenTimer => {
-                if self.model.timer.is_some() {
+                if self.model.panes.timer {
                     self.select_panel(Panel::Timer);
                 } else {
                     self.model.timer_panel = true;
@@ -708,9 +805,25 @@ impl Ui {
             Action::TimerStart(k) => self.start_timer(k, self.model.timer_min),
             Action::TimerBreak(m) => self.start_timer(crate::timer::TimerKind::Break, m),
             Action::TimerAdd(m) => {
-                if let Some(t) = &mut self.model.timer {
+                if let (Some(id), Some(_)) = (self.model.countdown_alarm, self.model.timer_done) {
+                    let mut timer = crate::timer::Timer::start(
+                        crate::timer::TimerKind::Plain,
+                        m,
+                        crate::timer::now_ms(),
+                    );
+                    timer.label = self
+                        .model
+                        .timer_last
+                        .as_ref()
+                        .and_then(|last| last.label.clone());
+                    self.model
+                        .countdowns
+                        .push(crate::timer::Countdown { id, timer });
+                    self.model.timer_done = None;
+                    self.model.save_timers();
+                } else if let Some(t) = &mut self.model.timer {
                     t.add_minutes(m as u64);
-                    crate::timer::save(Some(t));
+                    self.model.save_timers();
                 } else if self.model.timer_done.is_some() {
                     self.start_timer(crate::timer::TimerKind::Plain, m);
                 }
@@ -718,13 +831,13 @@ impl Ui {
             Action::TimerPause => {
                 if let Some(t) = &mut self.model.timer {
                     t.toggle_pause(crate::timer::now_ms());
-                    crate::timer::save(Some(t));
+                    self.model.save_timers();
                 }
             }
             Action::TimerStop => {
                 let was_focus = self.model.holding();
                 self.model.timer = None;
-                crate::timer::save(None);
+                self.model.save_timers();
                 // Ended early: what was held back shows now, on an ordinary card.
                 if let (true, Some(text)) = (was_focus, self.model.held.take_summary()) {
                     let mut c = Chip::new(text, Instant::now());
@@ -754,10 +867,82 @@ impl Ui {
                 self.model.lyric_state = crate::ui_state::LyricState::Idle;
             }
             Action::TimerDismiss => self.model.timer_done = None,
+            Action::TimerView(view) => {
+                self.model.timer_view = view;
+                self.kb_focus = None;
+            }
+            Action::StopwatchToggle => self.model.stopwatch.toggle(Instant::now()),
+            Action::StopwatchLap => self.model.stopwatch.lap(Instant::now()),
+            Action::StopwatchReset => self.model.stopwatch = crate::timer::Stopwatch::default(),
+            Action::StopwatchCopy => {
+                let stopwatch = &self.model.stopwatch;
+                let mut text = crate::timer::stopwatch_time(stopwatch.elapsed(Instant::now()));
+                for (index, lap) in stopwatch.laps.iter().enumerate() {
+                    text.push_str(&format!(
+                        "\nLap {}: {}",
+                        index + 1,
+                        crate::timer::stopwatch_time(*lap)
+                    ));
+                }
+                set_clipboard(hwnd, &text);
+            }
+            Action::CountdownStart(named) => {
+                if (self.model.panes.timer || self.model.timer_panel)
+                    && self.model.countdowns.len() < 6
+                {
+                    let wall = crate::timer::now_ms();
+                    let id = self
+                        .model
+                        .countdowns
+                        .iter()
+                        .map(|entry| entry.id)
+                        .chain(self.model.pending_alarms.iter().filter_map(|(id, _)| *id))
+                        .chain(self.model.countdown_alarm)
+                        .max()
+                        .map_or(1, |last| last.saturating_add(1));
+                    let (minutes, label) = named
+                        .map_or((self.model.timer_min, None), |(minutes, label)| {
+                            (minutes, Some(label))
+                        });
+                    let mut timer =
+                        crate::timer::Timer::start(crate::timer::TimerKind::Plain, minutes, wall);
+                    timer.label = label;
+                    self.model
+                        .countdowns
+                        .push(crate::timer::Countdown { id, timer });
+                    self.model.save_timers();
+                    if self.model.panel() != Panel::Timer {
+                        let now = Instant::now();
+                        self.model.interrupt(Chip::new("Timer started", now), now);
+                    }
+                }
+            }
+            Action::CountdownPause(id) | Action::CountdownExtend(id) => {
+                if let Some(entry) = self
+                    .model
+                    .countdowns
+                    .iter_mut()
+                    .find(|entry| entry.id == id)
+                {
+                    if matches!(a, Action::CountdownPause(_)) {
+                        entry.timer.toggle_pause(crate::timer::now_ms());
+                    } else {
+                        entry.timer.add_minutes(5);
+                    }
+                    self.model.save_timers();
+                }
+            }
+            Action::CountdownStop(id) => {
+                self.model.countdowns.retain(|entry| entry.id != id);
+                self.model.save_timers();
+            }
             Action::TimerClose => {
                 self.model.timer_panel = false;
                 if self.model.preset_edit.take().is_some() {
                     self.end_keyboard(true);
+                }
+                if self.model.selected == Some(Panel::Timer) {
+                    self.select_panel(Panel::Home);
                 }
             }
             Action::Pin => {
@@ -783,6 +968,8 @@ impl Ui {
             | Action::SkinColor(_)
             | Action::Hotkey(_)
             | Action::ClearSearch
+            | Action::PickNotificationSound(_)
+            | Action::PreviewNotificationSound(_)
             | Action::PaneMove(..)
             | Action::Jump(_)
             | Action::EditConfig(_) => {}
@@ -887,19 +1074,7 @@ impl Ui {
             }
             Action::ShelfBatch => {
                 if self.model.shelf_batch.take().is_none() {
-                    self.model.shelf_batch = Some(
-                        self.model
-                            .shelf_sel
-                            .into_iter()
-                            .filter(|id| {
-                                self.model.shelf.iter().any(|item| {
-                                    item.id == *id
-                                        && !item.is_dir
-                                        && crate::convert::batch_image(&item.path)
-                                })
-                            })
-                            .collect(),
-                    );
+                    self.model.shelf_batch = Some(self.model.shelf_sel.into_iter().collect());
                     self.model.shelf_sel = None;
                 }
             }
@@ -916,27 +1091,34 @@ impl Ui {
                 if self.model.shelf_batch_running {
                     return;
                 }
-                let Some(ids) = &self.model.shelf_batch else {
-                    return;
-                };
                 let paths: Vec<_> = self
                     .model
                     .shelf
                     .iter()
                     .filter(|item| {
-                        ids.contains(&item.id)
-                            && !item.is_dir
-                            && crate::convert::batch_image(&item.path)
+                        use crate::convert::BatchOp;
+                        let selected = self.model.shelf_batch.as_ref().map_or_else(
+                            || op == BatchOp::CopyFiles && self.model.shelf_sel == Some(item.id),
+                            |ids| ids.contains(&item.id),
+                        );
+                        selected
+                            && match op {
+                                BatchOp::Zip => true,
+                                BatchOp::CopyFiles => !item.is_dir,
+                                _ => !item.is_dir && crate::convert::batch_image(&item.path),
+                            }
                     })
                     .map(|item| item.path.clone())
                     .collect();
                 if paths.is_empty() {
                     return;
                 }
-                match super::project_picker::pick_folder_with_title(
-                    hwnd,
-                    windows::core::w!("Choose where to export images"),
-                ) {
+                let title = if op == crate::convert::BatchOp::CopyFiles {
+                    windows::core::w!("Choose a folder to copy Shelf files into")
+                } else {
+                    windows::core::w!("Choose where to export Shelf items")
+                };
+                match super::project_picker::pick_folder_with_title(hwnd, title) {
                     Ok(Some(dir)) => {
                         self.model.shelf_batch_running = true;
                         let shared = self.shared.clone();
@@ -962,6 +1144,143 @@ impl Ui {
                     Some(id)
                 };
             }
+            Action::ShelfFilter(filter) => self.model.choose_shelf_filter(filter),
+            Action::ShelfPin(id) => {
+                if let Some(item) = self.model.shelf.iter_mut().find(|item| item.id == id) {
+                    item.pinned = !item.pinned;
+                    let pinned = item.pinned;
+                    if self.model.shelf_filter == crate::ui_state::ShelfFilter::Pinned && !pinned {
+                        self.model.shelf_sel = None;
+                    }
+                    if pinned {
+                        self.keep_screenshot(hwnd, id);
+                    }
+                    self.save_shelf();
+                }
+            }
+            Action::ShelfCollection(id) => {
+                if let Some(item) = self.model.shelf.iter().find(|item| item.id == id) {
+                    let current = item.collection.as_deref().unwrap_or_default();
+                    self.model.shelf_collection_edit = crate::textedit::TextEdit::new(40);
+                    self.model.shelf_collection_edit.insert(current);
+                    self.model.shelf_collection_id = Some(id);
+                    self.begin_typing(hwnd, crate::ui_state::Field::ShelfCollection);
+                }
+            }
+            Action::SaveShelfCollection => {
+                if let Some(id) = self.model.shelf_collection_id {
+                    let input = self.model.shelf_collection_edit.text().trim();
+                    let name = (!input.is_empty()).then(|| {
+                        self.model
+                            .shelf
+                            .iter()
+                            .filter_map(|item| item.collection.as_deref())
+                            .find(|name| name.eq_ignore_ascii_case(input))
+                            .unwrap_or(input)
+                            .to_owned()
+                    });
+                    if let Some(item) = self.model.shelf.iter_mut().find(|item| item.id == id) {
+                        item.collection = name;
+                        let filter = self.model.shelf_filter.clone();
+                        if matches!(filter, crate::ui_state::ShelfFilter::Collection(ref name) if item.collection.as_ref() != Some(name))
+                        {
+                            self.model.shelf_sel = None;
+                        }
+                        self.save_shelf();
+                    }
+                }
+                self.end_keyboard(true);
+            }
+            Action::CancelShelfCollection => self.end_keyboard(true),
+            Action::ShelfPreview(id) => self.open_shelf_preview(id),
+            Action::ShelfPreviewBack => {
+                if !self
+                    .model
+                    .shelf_preview
+                    .as_ref()
+                    .is_some_and(|preview| preview.exporting)
+                {
+                    self.model.shelf_preview = None;
+                    self.kb_focus = None;
+                }
+            }
+            Action::ShelfPreviewRotate => {
+                if let Some(preview) = &mut self.model.shelf_preview {
+                    preview.rotate_clockwise();
+                }
+            }
+            Action::ShelfPreviewZoom(step) => {
+                if let Some(preview) = &mut self.model.shelf_preview {
+                    preview.view.zoom(step);
+                    self.kb_focus = None;
+                }
+            }
+            Action::ShelfPreviewPan(dx, dy) => {
+                if let Some(preview) = &mut self.model.shelf_preview {
+                    preview.view.pan((dx, dy));
+                }
+            }
+            Action::ShelfFloat => {
+                if let Some((preview, item)) = self.model.shelf_preview_item() {
+                    if let Some(Ok(image)) = preview.image.as_ref() {
+                        if let Err(err) = reference::open(
+                            hwnd,
+                            &item.name,
+                            image.clone(),
+                            preview.redactions.clone(),
+                            self.cfg.general.hide_from_capture,
+                        ) {
+                            crate::logging::line(&format!("reference window: {err}"));
+                            let now = Instant::now();
+                            let mut chip = Chip::new("Could not open image reference", now);
+                            chip.tone = crate::ui_state::Tone::Warn;
+                            self.model.interrupt(chip, now);
+                        }
+                    }
+                }
+            }
+            Action::ShelfCropToggle => {
+                if let Some(preview) = &mut self.model.shelf_preview {
+                    if !preview.exporting {
+                        preview.crop = preview
+                            .crop
+                            .is_none()
+                            .then(crate::ui_state::ShelfCrop::default);
+                        self.kb_focus = None;
+                    }
+                }
+            }
+            Action::ShelfRedactToggle => {
+                if let Some(preview) = &mut self.model.shelf_preview {
+                    if !preview.exporting {
+                        preview.redacting = !preview.redacting;
+                        preview.crop = preview.redacting.then(crate::ui_state::ShelfCrop::default);
+                        self.kb_focus = None;
+                    }
+                }
+            }
+            Action::ShelfRedactApply => {
+                if let Some(preview) = &mut self.model.shelf_preview {
+                    if let (Some(Ok(image)), Some(crop)) = (&preview.image, &mut preview.crop) {
+                        if preview.redacting && crop.drag.is_none() {
+                            if let Some(region) = crop.region(image.dimensions) {
+                                preview.redactions.push(region);
+                                crop.selection = None;
+                                self.kb_focus = None;
+                            }
+                        }
+                    }
+                }
+            }
+            Action::ShelfRedactUndo => {
+                if let Some(preview) = &mut self.model.shelf_preview {
+                    preview.redactions.pop();
+                    self.kb_focus = None;
+                }
+            }
+            Action::ShelfCropArea => {}
+            Action::ShelfCropSave => self.export_shelf_crop(false),
+            Action::ShelfCropCopy => self.export_shelf_crop(true),
             Action::KeepScreenshot(id) => self.keep_screenshot(hwnd, id),
             Action::RemoveShelf(id) => self.remove_shelf(id, false),
             Action::ShelfOp(id, crate::transforms::Conv::Ai(kind)) => {
@@ -984,7 +1303,7 @@ impl Ui {
     }
 
     /// One of a chip's extra buttons.
-    pub(super) fn chip_action(&mut self, a: ChipAction) {
+    fn chip_action(&mut self, hwnd: HWND, a: ChipAction) {
         match a {
             ChipAction::OpenUrl(url) => {
                 open_url(&url);
@@ -1082,6 +1401,18 @@ impl Ui {
                 self.model.jot_dirty |= self.model.jot.set_reminder(id, deadline);
                 self.model.dismiss_chip();
             }
+            ChipAction::EditReminder(id) => {
+                if let Some(item) = self.model.jot.get(id).filter(|item| item.done_ms.is_none()) {
+                    let query = item
+                        .remind_ms
+                        .and_then(|deadline| {
+                            crate::jot::ReminderTime::edit_query(deadline, item.remind_repeat)
+                        })
+                        .unwrap_or_else(|| "remind at ".into());
+                    self.model.dismiss_chip();
+                    self.open_search_with(hwnd, &query, Some(id));
+                }
+            }
             ChipAction::RetryShelf => self.save_shelf(),
             ChipAction::RetryInbox => self.model.inbox.dirty = true,
             ChipAction::UndoShelf(id) => self.undo_shelf_remove(id),
@@ -1089,30 +1420,7 @@ impl Ui {
                 self.model.dismiss_chip();
                 self.welcome = None;
                 crate::welcome::finish();
-                if self.cfg.general.search_hotkey.is_empty() {
-                    let hwnd = HWND(HWND_ADDR.load(Ordering::Relaxed) as *mut _);
-                    let suggested = crate::welcome::SEARCH_KEY;
-                    let available = self.try_search_hotkey(hwnd, suggested);
-                    let saved = available
-                        && crate::config::set_text("general.search_hotkey", suggested)
-                            .ok()
-                            .flatten()
-                            .map(|cfg| self.apply_config(cfg))
-                            .is_some();
-                    let taken = crate::config::HOTKEYS_TAKEN.load(Ordering::Relaxed)
-                        & (1 << (SEARCH_HOTKEY_ID - 1))
-                        != 0;
-                    if !saved || taken {
-                        crate::settings_win::open_search_hotkey(
-                            &self.cfg,
-                            if taken || !available {
-                                "Win+Alt+H is taken. Choose another shortcut."
-                            } else {
-                                "Could not save the shortcut. Try again in Settings."
-                            },
-                        );
-                    }
-                }
+                crate::settings_win::open_filtered(&self.cfg, "Search Hytte");
             }
             ChipAction::WelcomeTimer => {
                 self.model.dismiss_chip();
@@ -1234,6 +1542,21 @@ impl Ui {
     /// or whose `pane.toml` has a mistake. Each is asked once a session.
     pub(super) fn ask_packs(&mut self, now: Instant) {
         use crate::packs::State;
+        let stale = |chip: &Chip| {
+            chip.key
+                .as_deref()
+                .and_then(|key| key.strip_prefix("pack:"))
+                .is_some_and(|folder| {
+                    !self.packs.iter().any(|pack| {
+                        pack.folder == folder
+                            && matches!(pack.state, State::Pending | State::Bad(_))
+                    })
+                })
+        };
+        self.model.cards.retain(|chip| !stale(chip));
+        if self.model.chip.as_ref().is_some_and(stale) {
+            self.model.dismiss_chip();
+        }
         // What is asked about: the folder, the `pane.toml` hash and the version `hytte pack`
         // installed (an update can change a script and leave `pane.toml` alone).
         let key_of = |p: &crate::packs::Pack| {
@@ -1425,7 +1748,11 @@ impl Ui {
     /// while and comes back on the next hover; only Done or Skip end the tour.
     pub(super) fn show_welcome(&mut self, now: Instant) {
         if let Some((tour, step)) = self.welcome {
-            let hotkey = &self.cfg.general.search_hotkey;
+            let hotkey = if crate::config::hotkey_taken("general.search_hotkey") {
+                ""
+            } else {
+                self.cfg.general.search_hotkey.as_str()
+            };
             self.model
                 .push_chip(crate::welcome::chip(tour, step, hotkey, now), now);
         }
@@ -1477,6 +1804,7 @@ impl Ui {
                 wall_ms: crate::timer::now_ms(),
                 error: None,
                 terminal: a.terminal.clone(),
+                review: Default::default(),
             });
             false
         });

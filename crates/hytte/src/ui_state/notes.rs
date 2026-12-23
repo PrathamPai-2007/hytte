@@ -12,6 +12,7 @@ pub enum Field {
     Ask,
     Search,
     Preset,
+    ShelfCollection,
 }
 
 /// Rows of notes or to-dos shown before the list scrolls.
@@ -40,6 +41,7 @@ impl Model {
             Field::Ask => &mut self.ask_edit,
             Field::Search => &mut self.search_edit,
             Field::Preset => self.preset_edit.as_mut().expect("preset field is open"),
+            Field::ShelfCollection => &mut self.shelf_collection_edit,
         }
     }
 
@@ -51,6 +53,7 @@ impl Model {
             Field::Ask => &self.ask_edit,
             Field::Search => &self.search_edit,
             Field::Preset => self.preset_edit.as_ref().expect("preset field is open"),
+            Field::ShelfCollection => &self.shelf_collection_edit,
         }
     }
 
@@ -61,7 +64,9 @@ impl Model {
         let kind = match f {
             Field::Note => Kind::Note,
             Field::Todo => Kind::Todo,
-            Field::Place | Field::Ask | Field::Search | Field::Preset => return false,
+            Field::Place | Field::Ask | Field::Search | Field::Preset | Field::ShelfCollection => {
+                return false
+            }
         };
         let text = self.edit_ref(f).text().to_string();
         let now = crate::timer::now_ms();
@@ -115,6 +120,9 @@ impl Model {
     /// Typing ended (Esc, clicked away): a half-made edit of an existing item is dropped, a
     /// draft for a new one stays.
     pub fn end_typing(&mut self) {
+        self.currency_lookup.update(None, std::time::Instant::now());
+        self.shelf_collection_id = None;
+        self.search_reminder_target = None;
         if self.jot_edit.take().is_some() {
             if let Some(f) = self.typing {
                 self.edit_mut(f).clear();

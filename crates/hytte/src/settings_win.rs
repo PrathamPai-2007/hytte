@@ -30,10 +30,10 @@ const WM_HEALTH_RESULT: u32 = WM_APP + 2;
 enum PackResult {
     Index(
         Vec<crate::registry::Entry>,
-        std::collections::HashSet<String>,
+        std::collections::BTreeMap<String, String>,
     ),
     Detail(String),
-    Installed(String),
+    Changed(String, std::collections::BTreeMap<String, String>),
 }
 /// How long a note stays over the page.
 const TOAST_SECS: f32 = 10.0;
@@ -235,7 +235,10 @@ pub fn open(cfg: &Config) {
                 toast: None,
                 unsaved: Default::default(),
                 query: String::new(),
-                packs: PackBrowser::default(),
+                packs: PackBrowser {
+                    installed: crate::registry::local_panes(&crate::packs::dir()),
+                    ..Default::default()
+                },
                 health: None,
                 health_result: None,
                 pack_result: None,
@@ -271,19 +274,6 @@ pub(crate) fn open_health(cfg: &Config) {
         with(
             |state, hwnd| {
                 start_health(state, hwnd);
-                redraw(state, hwnd);
-            },
-            hwnd,
-        );
-    }
-}
-
-pub(crate) fn open_search_hotkey(cfg: &Config, message: &str) {
-    open_filtered(cfg, "Search Hytte");
-    if let Ok(hwnd) = unsafe { FindWindowW(w!("HytteSettings"), None) } {
-        with(
-            |state, hwnd| {
-                state.toast = Some((message.into(), Instant::now()));
                 redraw(state, hwnd);
             },
             hwnd,
@@ -439,6 +429,19 @@ fn pack_request(s: &mut State, hwnd: HWND, action: Action) {
     if s.packs.busy {
         return;
     }
+    match &action {
+        Action::ConfirmUninstallPack(name) if s.packs.installed.contains_key(name) => {
+            s.packs.confirm_remove = Some(name.clone());
+            return;
+        }
+        Action::CancelUninstallPack => {
+            s.packs.confirm_remove = None;
+            return;
+        }
+        Action::UninstallPack(name) if s.packs.confirm_remove.as_ref() != Some(name) => return,
+        _ => {}
+    }
+    s.packs.confirm_remove = None;
     if let Action::PackInfo(name) = &action {
         if s.packs.selected.as_ref() == Some(name) {
             s.packs.selected = None;
@@ -454,6 +457,7 @@ fn pack_request(s: &mut State, hwnd: HWND, action: Action) {
             Action::BrowsePacks => "Loading pane packs…",
             Action::PackInfo(_) => "Loading pack details…",
             Action::InstallPack(_) => "Installing pack…",
+            Action::UninstallPack(_) => "Uninstalling pack…",
             _ => return,
         }
         .into(),
@@ -462,36 +466,42 @@ fn pack_request(s: &mut State, hwnd: HWND, action: Action) {
     let (tx, rx) = std::sync::mpsc::channel();
     s.pack_result = Some(rx);
     let index = s.packs.index.clone();
+    let archive_local = matches!(&action, Action::UninstallPack(name)
+        if s.packs.installed.get(name).is_some_and(String::is_empty));
     let window = hwnd.0 as usize;
     std::thread::spawn(move || {
         crate::proc::eco_thread();
-        let src = registry::source_from(None);
+        let src = registry::Bundled;
+        let packs = crate::packs::dir();
         let result = match (action, index) {
-            (Action::BrowsePacks, _) => registry::load_index(&*src).map(|index| {
-                let installed = index
-                    .iter()
-                    .filter(|entry| {
-                        crate::packs::dir()
-                            .join(&entry.name)
-                            .join("pane.toml")
-                            .is_file()
-                    })
-                    .map(|entry| entry.name.clone())
-                    .collect();
-                PackResult::Index(index, installed)
-            }),
+            (Action::BrowsePacks, _) => registry::load_index(&src)
+                .map(|index| PackResult::Index(index, registry::local_panes(&packs))),
             (Action::PackInfo(name), Some(index)) => {
-                registry::info(&*src, &index, &name).map(PackResult::Detail)
+                registry::info(&src, &index, &name).map(PackResult::Detail)
             }
             (Action::InstallPack(name), Some(index)) => registry::install(
-                &*src,
+                &src,
                 &index,
-                &crate::packs::dir(),
+                &packs,
                 &name,
                 env!("CARGO_PKG_VERSION"),
                 &crate::packs::forget_answer,
             )
-            .map(|_| PackResult::Installed(name)),
+            .map(|_| {
+                PackResult::Changed(
+                    "Installed. Review the Run card on the pill to enable it.".into(),
+                    registry::local_panes(&packs),
+                )
+            }),
+            (Action::UninstallPack(name), _) => {
+                let remove = if archive_local {
+                    registry::archive_local_pane
+                } else {
+                    registry::remove
+                };
+                remove(&packs, &name, &crate::packs::forget_answer)
+                    .map(|message| PackResult::Changed(message, registry::local_panes(&packs)))
+            }
             _ => Err("Open the pane pack list first.".into()),
         };
         if tx.send(result).is_ok() {
@@ -601,7 +611,24 @@ fn capture_key(s: &mut State, hwnd: HWND, vk: u32) {
     };
     s.capture = None;
     if let Some(spec) = spec {
-        save_setting(s, key, SettingValue::Text(spec));
+        let conflict = config::parse_hotkey(&spec).and_then(|requested| {
+            crate::render::settings_table(&s.cfg)
+                .into_iter()
+                .flat_map(|section| section.rows)
+                .find_map(|row| match row {
+                    crate::render::Row::Hotkey(label, other, current, ..)
+                        if other != key && config::parse_hotkey(&current) == Some(requested) =>
+                    {
+                        Some(label)
+                    }
+                    _ => None,
+                })
+        });
+        if let Some(label) = conflict {
+            s.toast = Some((format!("Shortcut already used by {label}"), Instant::now()));
+        } else {
+            save_setting(s, key, SettingValue::Text(spec));
+        }
     }
     redraw(s, hwnd);
 }
@@ -665,13 +692,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             s.packs.installed = installed;
                         }
                         Ok(PackResult::Detail(detail)) => s.packs.detail = Some(detail),
-                        Ok(PackResult::Installed(name)) => {
-                            s.packs.installed.insert(name);
-                            s.packs.status = Some(
-                                "Installed. Review the Run card on the pill to enable it.".into(),
-                            );
+                        Ok(PackResult::Changed(status, installed)) => {
+                            s.packs.installed = installed;
+                            s.toast = Some((status.clone(), Instant::now()));
+                            s.packs.status = Some(status);
+                            s.packs.selected = None;
+                            s.packs.detail = None;
                         }
-                        Err(err) => s.packs.status = Some(err),
+                        Err(err) => {
+                            s.packs.installed = crate::registry::local_panes(&crate::packs::dir());
+                            s.toast = Some((err.clone(), Instant::now()));
+                            s.packs.status = Some(err);
+                        }
                     }
                     redraw(s, hwnd);
                 },
@@ -827,6 +859,53 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                                 s.query.clear();
                                 s.target = 0.0;
                             }
+                            Action::SearchSettings(query) => {
+                                s.query = query;
+                                s.target = 0.0;
+                            }
+                            Action::PickNotificationSound(key) => {
+                                match crate::window::pick_sound_file(hwnd) {
+                                    Ok(Some(path))
+                                        if path
+                                            .extension()
+                                            .is_some_and(|ext| ext.eq_ignore_ascii_case("wav")) =>
+                                    {
+                                        save_setting(
+                                            s,
+                                            key,
+                                            SettingValue::Text(path.to_string_lossy().into_owned()),
+                                        );
+                                    }
+                                    Ok(None) => {}
+                                    _ => {
+                                        s.toast = Some(("Choose a WAV file".into(), Instant::now()))
+                                    }
+                                }
+                            }
+                            Action::PreviewNotificationSound(key) => {
+                                let sound = match key {
+                                    "timer.sound_file" => &s.cfg.timer.sound_file,
+                                    "agent.sound_file" => &s.cfg.agent.sound_file,
+                                    _ => &s.cfg.notifications.task_sound_file,
+                                };
+                                if sound.eq_ignore_ascii_case("silent")
+                                    || (sound.is_empty() && key == "notifications.task_sound_file")
+                                {
+                                    s.toast = Some((
+                                        "This notification is silent".into(),
+                                        Instant::now(),
+                                    ));
+                                } else if sound.is_empty() && key == "timer.sound_file" {
+                                    crate::timer::play_chime(false);
+                                } else if sound.is_empty() {
+                                    unsafe {
+                                        let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(windows::Win32::UI::WindowsAndMessaging::MB_ICONASTERISK);
+                                    }
+                                } else if !crate::timer::play_wav(sound, false) {
+                                    s.toast =
+                                        Some(("Could not preview this WAV".into(), Instant::now()));
+                                }
+                            }
                             Action::OpenConfig => {
                                 open_config(&s.cfg);
                             }
@@ -847,7 +926,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                                     save_setting(s, key, value);
                                 }
                             }
-                            Action::BrowsePacks | Action::PackInfo(_) | Action::InstallPack(_) => {
+                            Action::BrowsePacks
+                            | Action::PackInfo(_)
+                            | Action::InstallPack(_)
+                            | Action::ConfirmUninstallPack(_)
+                            | Action::UninstallPack(_)
+                            | Action::CancelUninstallPack => {
                                 pack_request(s, hwnd, a);
                             }
                             Action::ToggleMore(card) => s.rend.toggle_more(card),

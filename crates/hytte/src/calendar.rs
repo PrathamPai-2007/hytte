@@ -243,6 +243,7 @@ mod win {
             Ok(())
         }));
         let mut last: Option<Option<NextEvent>> = None;
+        let mut perf = crate::perf::WorkerPerf::new("calendar");
         loop {
             let appts = read(&store).unwrap_or_default();
             let now = now_ms();
@@ -251,6 +252,7 @@ mod win {
                 last = Some(next.clone());
                 let _ = ui_tx.send(UiEvent::Calendar(next.clone()));
             }
+            perf.wake();
             if let Err(RecvTimeoutError::Disconnected) =
                 rx.recv_timeout(sleep_for(next.as_ref(), now))
             {

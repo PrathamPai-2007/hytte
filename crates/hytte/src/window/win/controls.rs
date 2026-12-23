@@ -119,8 +119,9 @@ impl Ui {
             self.model.inbox.focus_start = Some(Instant::now());
         }
         let t = crate::timer::Timer::start(kind, minutes, crate::timer::now_ms());
-        crate::timer::save(Some(&t));
         self.model.timer = Some(t);
+        self.model.timer_view = crate::ui_state::TimerView::Focus;
+        self.model.save_timers();
         self.model.timer_done = None;
         self.model.timer_panel = false;
         self.model.preset_edit = None;
@@ -146,7 +147,6 @@ impl Ui {
         self.model.close_media_extras();
         self.model.selected = Some(p);
         if p == Panel::Inbox {
-            self.model.inbox.unread = false;
             self.model.inbox.first = 0;
             self.model.inbox.focus_only = false;
         }
@@ -319,7 +319,7 @@ impl Ui {
         {
             return;
         }
-        if self.model.timer_panel && self.model.timer.is_none() {
+        if self.setting_timer() {
             self.model.timer_min = crate::timer::nudge(self.model.timer_min, steps);
             return;
         }
@@ -376,12 +376,13 @@ impl Ui {
 
     pub(super) fn sync_ring(&mut self) {
         let ring = self.cfg.timer.sound
+            && !self.cfg.timer.sound_file.eq_ignore_ascii_case("silent")
             && self.model.timer_done.is_some()
             && !self.gaming
             && !self.quiet();
         if ring != self.ringing {
             self.ringing = ring;
-            crate::timer::ring(ring);
+            crate::timer::ring(ring, &self.cfg.timer.sound_file);
         }
     }
 

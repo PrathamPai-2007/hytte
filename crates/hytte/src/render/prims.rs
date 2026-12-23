@@ -554,6 +554,7 @@ impl Renderer {
         self.hits.borrow_mut().push(Hit {
             rect: (x + ox, y + oy, x + ox + w, y + oy + h),
             action,
+            crop_image: None,
         });
         if self.focus_live.get() && self.focus.get() == Some(index) {
             self.stroke_rr(

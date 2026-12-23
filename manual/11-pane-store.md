@@ -4,7 +4,7 @@ Install ready-made panes from Settings or the CLI, and review panes an agent cre
 
 ## Installing a ready-made pane
 
-Open **Settings → Panes → Browse pane packs** to see the store. Use the Settings search field to filter the list by name or description. Select a pack to read its details, then choose **Install**. Review the Run card on the pill and choose **Run** to enable the pack.
+Open **Settings → Panes → Browse pane packs** to see the catalog included with Hytte. You can install these packs offline. Use the Settings search field to filter by name or description. Choose **Install** beside a pack, or select the name to read its details first. Review the Run card on the pill and choose **Run** to enable the pack.
 
 You can also browse and install from a terminal.
 
@@ -46,6 +46,8 @@ Some panes read a small list from a file next to them (`repos.txt`, `hosts.txt`,
 
 ## Keeping them up to date, or removing them
 
+In **Settings → Panes → Pane packs**, choose **Uninstall** beside a pane and confirm. You can also search Settings for `uninstall`. For a catalog pack, Hytte removes the installed files and approval and keeps files you added yourself. You can reinstall the pack in the same folder. For local panes without an install record, Hytte moves the entire folder to `%APPDATA%\Hytte\removed-pane-packs` so you can recover it.
+
 ```powershell
 hytte pack list              # what you installed
 hytte pack update            # bring them all up to date
@@ -55,7 +57,7 @@ hytte pack remove docker     # take it away
 
 - An update **asks you again** (you get the Run / Ignore card again), because an update can change what runs.
 - Files you added yourself to a pack's folder (for example a `repo.txt`) are never touched by update or remove.
-- `hytte pack remove` only removes packs that `hytte pack install` made. A pane you copied in by hand is yours: delete its folder to remove it.
+- `hytte pack remove` removes catalog packs. Use Settings to archive a pane you copied by hand.
 
 ## Is it safe?
 

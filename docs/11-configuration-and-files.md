@@ -8,8 +8,8 @@ Everything Hytte writes is under the current user's profile; nothing is system-w
 |---|---|---|
 | `%APPDATA%\Hytte\config.toml` | `config.rs` | Settings (below), created with defaults on first run. |
 | `…\shelf.json`, `…\shelf\` | `shelf.rs` | The shelf list (`[shelf] persist`); copies (`mode = "copy"`) and text snippets. |
-| `…\timer.json` | `timer::save` | The running timer, so it survives a restart; deleted when it stops or finishes. |
-| `…\jot.json` | `jot::Store::save` | Notes and to-dos (`jot.json.bad` is a damaged file set aside). |
+| `…\timer.json` | `timer::save` | The focus or break session and separate countdowns. Running and paused timers survive restart. The loader also reads the older single-timer format. |
+| `…\jot.json` | `jot::Store::save` | Notes, to-dos and their reminder schedules. A damaged file is set aside as `jot.json.bad`. |
 | `…\projects.json` | `ProjectStore::save` | Explicit project pins, references to kept notes and Shelf items, and pinned Search shortcuts. The Inbox lives in memory for the current session. |
 | `…\position.json` | `position.rs` | Where the pill sits sideways, per monitor (`\\.\DISPLAY1`: fraction of the monitor's width from the middle). State, not a setting; absent means centred. |
 | `…\place.json` | `weather::Place::save` | The Weather pane's chosen place and coordinates. |
@@ -21,7 +21,8 @@ Everything Hytte writes is under the current user's profile; nothing is system-w
 | `…\mcp.log` | `agent_guard::audit` | One line per agent write or action attempt: unix seconds, tool, target, result (tab-separated, fields cut to 200 characters). About 256 KB, then one `mcp.log.old` ([section 18](18-agent-control-and-registry.md)). |
 | `…\mcp-grants\<action>.grant` | `agent_guard::grant_in` | An action you allowed an agent to run without the card (`hytte mcp grant`): the hash of its name, command and folder. A changed command no longer matches and asks again. |
 | `…\panes\<name>\.hytte-agent` | `cli/mcp_panes.rs` | Marks a pack folder an agent made, so only that folder can be changed or removed by an agent. |
-| `…\panes\<name>\.hytte-pack.json` | `registry.rs` | Marks a pack `hytte pack install` made: name, version, source and the files it brought, so `update` and `remove` touch only those. |
+| `…\panes\<name>\.hytte-pack.json` | `registry.rs` | Records the name, version, source and files of a pack installed by Settings or the CLI. |
+| `…\removed-pane-packs\` | Settings | Recoverable folders from older or local panes removed in Settings. Archived panes sit outside the watched `panes` folder. |
 | `…\pane-slots.json` | `packs::save_slot_names` | The pane names last held by the custom-pane slots (`["A","B"]`), so a changed list can move each pane's switch and place with it ([section 17](17-writing-panes.md#the-pane-cap-slots-and-switches)). |
 | `…\panel.txt` | `Ui::remember_panel` | With `remember_panel`, the panel the pill last collapsed on. |
 | `…\welcome` | `welcome::finish` | Present once the welcome tour (fresh installs only) was finished or skipped. |
@@ -132,8 +133,8 @@ Hytte writes `config.toml` only to create it on first run (`config::save`), for 
 
 | Section / key | Default | Meaning |
 |---|---|---|
-| `[ports] watch` | `3000, 3001, 4200, 5000, 5173, 5432, 8000, 8080, 8888` | Ports shown under **SERVERS**. |
-| `[ports] show_all` / `poll_secs` | `false` / `5` | Show every non-system listener / rescan interval (min 1; opening the pill always rescans). |
+| `[ports] watch` | `3000, 3001, 4200, 5000, 5173, 5432, 8000, 8080, 8888` | Ports shown under **SERVERS**. Use `watch = []` with `show_all = false` to turn off port scans. |
+| `[ports] show_all` / `poll_secs` | `false` / `5` | Show every non-system listener / rescan interval (minimum 1 second). Opening the pill requests an immediate refresh. |
 | `[agent] peek_secs` / `sound` | `6` / `true` | How long the pill peeks when a task needs input / play the asterisk sound on `NeedsInput`. |
 | `[agent] quiet_after_secs` | `300` | A working agent (with a live process) that has reported nothing for this long shows a grey "quiet 6m" in the Agents pane. A label only: no sound, no alert. `0` = never. Live. |
 | `[ai] enabled` | `true` | The Ask pane and the Explain / Summarise / Shorten actions ([manual 9](../manual/09-ask.md)). Off removes the tab and forgets the answers. Nothing contacts Ollama until the Ask tab is opened. Live. |

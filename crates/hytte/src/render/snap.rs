@@ -87,6 +87,35 @@ impl Renderer {
     }
 }
 
+#[test]
+fn floating_reference_flattens_visible_redactions() {
+    use crate::ui_state::{ArtBitmap, ShelfPreviewImage, ShelfPreviewView};
+    let renderer = Renderer::offscreen_sized(200, 150, 1.0).unwrap();
+    let source = [12, 34, 56, 255];
+    let image = std::sync::Arc::new(ShelfPreviewImage {
+        bitmap: ArtBitmap {
+            w: 64,
+            h: 64,
+            bgra: source.repeat(64 * 64),
+        },
+        dimensions: (64, 64),
+        version: None,
+    });
+    let mark = crate::convert::CropPixels {
+        source: image.dimensions,
+        left: 0,
+        top: 0,
+        right: 32,
+        bottom: 64,
+    };
+    renderer.draw_reference(&image, &ShelfPreviewView::default(), &[mark]);
+    let pixels = renderer.read_back();
+    let pixel = |x: usize, y: usize| &pixels[(200 * y + x) * 4..(200 * y + x) * 4 + 4];
+    assert_eq!(pixel(75, 40), [0, 0, 0, 255]);
+    assert_eq!(pixel(105, 40), source);
+    assert_eq!(&image.bitmap.bgra[..4], &source);
+}
+
 fn shoot(
     r: &mut Renderer,
     dir: &std::path::Path,
@@ -642,16 +671,37 @@ fn settings_window_snapshots() {
     let (w, h, sc) = (1720, 1400, 2.0);
     let cfg = Config::default();
     type Shot = (&'static str, bool, f32, Option<(f32, f32)>);
-    let shots: [Shot; 6] = [
+    let packs = PackBrowser {
+        installed: [("time-zones".into(), "1.0.0".into())]
+            .into_iter()
+            .collect(),
+        confirm_remove: Some("time-zones".into()),
+        ..Default::default()
+    };
+    let legacy_packs = PackBrowser {
+        index: Some(std::sync::Arc::new(
+            crate::registry::load_index(&crate::registry::Bundled).unwrap(),
+        )),
+        installed: [("legacy-clock".into(), String::new())]
+            .into_iter()
+            .collect(),
+        confirm_remove: Some("legacy-clock".into()),
+        ..Default::default()
+    };
+    let shots: [Shot; 8] = [
         ("settings-dark", false, 0.0, None),
         ("settings-dark-hover", false, 0.0, Some((420.0, 150.0))),
         ("settings-dark-scrolled", false, 640.0, None),
         ("settings-light", true, 0.0, Some((560.0, 118.0))),
         ("settings-narrow-light", true, 0.0, None),
         ("settings-dark-more", false, 0.0, None),
+        ("settings-uninstall-pane-pack", false, 0.0, None),
+        ("settings-install-and-archive-panes", true, 0.0, None),
     ];
     for (name, light, scroll, mouse) in shots {
         let narrow = name.contains("narrow");
+        let uninstall = name.contains("uninstall");
+        let archive = name.contains("archive");
         // A fresh renderer each: eased values must not carry over from the last shot.
         let mut r = Renderer::offscreen_sized(if narrow { 1120 } else { w }, h, sc).unwrap();
         if name.ends_with("-more") {
@@ -669,8 +719,18 @@ fn settings_window_snapshots() {
             dt: 0.016,
             open: 1.0,
             toast: None,
-            query: "",
-            packs: None,
+            query: if archive {
+                "pane packs"
+            } else if uninstall {
+                "uninstall"
+            } else {
+                ""
+            },
+            packs: if archive {
+                Some(&legacy_packs)
+            } else {
+                uninstall.then_some(&packs)
+            },
             health: None,
             health_busy: false,
             capture: None,
@@ -679,6 +739,22 @@ fn settings_window_snapshots() {
         // Twice: the first frame seeds the eased values, the second settles them.
         r.draw_settings_window(&cfg, &view, &mut hits);
         r.draw_settings_window(&cfg, &view, &mut hits);
+        if uninstall {
+            assert!(hits
+                .iter()
+                .any(|hit| hit.action == Action::UninstallPack("time-zones".into())));
+            assert!(hits
+                .iter()
+                .any(|hit| hit.action == Action::CancelUninstallPack));
+        }
+        if archive {
+            assert!(hits
+                .iter()
+                .any(|hit| hit.action == Action::UninstallPack("legacy-clock".into())));
+            assert!(hits
+                .iter()
+                .any(|hit| hit.action == Action::InstallPack("battery".into())));
+        }
         let (pw, ph) = r.px;
         let px = r.read_back();
         let img = image::RgbImage::from_fn(pw as u32, ph as u32, |x, y| {
@@ -777,6 +853,18 @@ fn settings_window_snapshots() {
     dirty.general.collapse_delay_ms = 450;
     let scenes = [
         ("settings-search", "hover", (690.0, 150.0), 0.016),
+        (
+            "settings-changed",
+            "changed settings",
+            (690.0, 150.0),
+            0.016,
+        ),
+        (
+            "settings-sounds",
+            "notification sounds",
+            (690.0, 150.0),
+            0.016,
+        ),
         ("settings-nomatch", "zzz", (690.0, 150.0), 0.016),
         // Resting on a label: its note appears after a moment.
         ("settings-tip", "", (330.0, 154.0), 1.0),
@@ -827,9 +915,86 @@ fn snapshots() {
 
     let mut m = model();
     m.now = Some(now);
+    shoot(
+        &mut r,
+        &dir,
+        "search-suggestions",
+        &m,
+        Scene::ExpSearch,
+        false,
+    );
+    m.search_edit = crate::textedit::TextEdit::with_text("125 * 1.08", 96);
+    shoot(
+        &mut r,
+        &dir,
+        "search-calculator",
+        &m,
+        Scene::ExpSearch,
+        false,
+    );
+    m.search_edit.clear();
+    m.search_edit = crate::textedit::TextEdit::with_text("1 usd to inr", 96);
+    m.currency_lookup
+        .update(crate::render::search::currency_query(&m), now);
+    let (request, _) = m
+        .currency_lookup
+        .start(now + std::time::Duration::from_secs(1))
+        .unwrap();
+    m.currency_lookup.finish(
+        request,
+        Ok(("92.39 INR".into(), "Frankfurter · 2026-12-22".into())),
+    );
+    shoot(&mut r, &dir, "search-currency", &m, Scene::ExpSearch, false);
+    m.currency_lookup.finish(
+        request,
+        Err(crate::render::search::CurrencyError::Connection),
+    );
+    shoot(
+        &mut r,
+        &dir,
+        "search-currency-offline",
+        &m,
+        Scene::ExpSearch,
+        false,
+    );
+    m.search_edit.clear();
+    m.currency_lookup.update(None, now);
     m.timer_min = 25;
     m.rounds = 4;
     m.timer_break = 5;
+    m.timer_view = crate::ui_state::TimerView::Stopwatch;
+    m.stopwatch.toggle(now - std::time::Duration::from_secs(12));
+    m.stopwatch.lap(now - std::time::Duration::from_secs(4));
+    shoot(&mut r, &dir, "stopwatch", &m, Scene::ExpTimer, false);
+    shoot(&mut r, &dir, "stopwatch-light", &m, Scene::ExpTimer, true);
+    m.timer_view = crate::ui_state::TimerView::Countdowns;
+    shoot(&mut r, &dir, "countdown-setup", &m, Scene::ExpTimer, false);
+    for id in 1..=6 {
+        let mut timer =
+            crate::timer::Timer::start(crate::timer::TimerKind::Plain, 4 + id as u32, wall);
+        if id == 1 {
+            timer.label = Some("Check the oven".into());
+            timer.toggle_pause(wall);
+        }
+        m.countdowns.push(crate::timer::Countdown { id, timer });
+    }
+    shoot(&mut r, &dir, "countdowns", &m, Scene::ExpTimer, false);
+    shoot(&mut r, &dir, "countdowns-light", &m, Scene::ExpTimer, true);
+    m.countdowns.truncate(3);
+    if let Some(entry) = m.countdowns.get_mut(1) {
+        entry.timer.label = Some("Tea".into());
+    }
+    if let Some(entry) = m.countdowns.get_mut(2) {
+        entry.timer.label = Some("Take a break".into());
+    }
+    shoot(&mut r, &dir, "countdown-demo", &m, Scene::ExpTimer, false);
+    m.countdowns.clear();
+    m.timer_view = crate::ui_state::TimerView::Focus;
+    m.preset_edit = Some(crate::textedit::TextEdit::with_text("Deep work", 40));
+    m.typing = Some(Field::Preset);
+    shoot(&mut r, &dir, "timer-preset", &m, Scene::ExpTimer, false);
+    m.preset_edit = None;
+    m.typing = None;
     for light in [false, true] {
         let sfx = if light { "-light" } else { "" };
         shoot(
@@ -922,6 +1087,7 @@ fn snapshots() {
         watts: Some(-7.4),
         mode: Mode::Balanced,
         mins_left: Some(190),
+        mins_to_full: None,
     });
     shoot(&mut r, &dir, "power", &m, Scene::ExpPower, false);
     shoot(&mut r, &dir, "power-light", &m, Scene::ExpPower, true);
@@ -1021,6 +1187,8 @@ fn snapshots() {
         name: "a.txt".into(),
         is_dir: false,
         owned: false,
+        pinned: false,
+        collection: None,
     }];
     all.timer = Some(crate::timer::Timer::start(
         crate::timer::TimerKind::Plain,
@@ -1033,6 +1201,7 @@ fn snapshots() {
         watts: None,
         mode: Mode::Balanced,
         mins_left: None,
+        mins_to_full: None,
     });
     all.selected = Some(Panel::Media);
     let h = all.size(Scene::ExpMedia).1 as f32;
@@ -1101,11 +1270,143 @@ fn snapshots() {
         name: (*n).into(),
         is_dir: *n == "build",
         owned: false,
+        pinned: false,
+        collection: None,
     })
     .collect();
     shoot(&mut r, &dir, "shelf", &m, Scene::ExpShelf, false);
+    m.shelf[0].pinned = true;
+    m.shelf[0].collection = Some("Release assets".into());
+    m.shelf[2].collection = Some("Release assets".into());
+    m.choose_shelf_filter(crate::ui_state::ShelfFilter::Collection(
+        "Release assets".into(),
+    ));
+    shoot(&mut r, &dir, "shelf-collection", &m, Scene::ExpShelf, false);
+    m.shelf[0].pinned = false;
+    m.shelf[0].collection = None;
+    m.shelf[2].collection = None;
+    m.choose_shelf_filter(crate::ui_state::ShelfFilter::All);
     m.shelf_sel = Some(2);
     shoot(&mut r, &dir, "shelf-selected", &m, Scene::ExpShelf, false);
+    m.shelf[1].owned = true;
+    m.screenshot_lifetime = std::time::Duration::from_secs(90);
+    m.expiring_shots.insert(2, now);
+    shoot(
+        &mut r,
+        &dir,
+        "shelf-screenshot-expiry-dark",
+        &m,
+        Scene::ExpShelf,
+        false,
+    );
+    shoot(
+        &mut r,
+        &dir,
+        "shelf-screenshot-expiry-light",
+        &m,
+        Scene::ExpShelf,
+        true,
+    );
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/img/inbox.png");
+    let preview = crate::convert::shelf_preview(&source).unwrap();
+    m.shelf_preview = Some(crate::ui_state::ShelfPreview {
+        id: 2,
+        request: now,
+        image: Some(Ok(std::sync::Arc::new(preview))),
+        crop: None,
+        turns: 0,
+        exporting: false,
+        view: Default::default(),
+        redacting: false,
+        redactions: Vec::new(),
+    });
+    shoot(
+        &mut r,
+        &dir,
+        "shelf-preview-dark",
+        &m,
+        Scene::ExpShelf,
+        false,
+    );
+    shoot(
+        &mut r,
+        &dir,
+        "shelf-preview-light",
+        &m,
+        Scene::ExpShelf,
+        true,
+    );
+    m.shelf_preview.as_mut().unwrap().crop = Some(crate::ui_state::ShelfCrop {
+        selection: Some((0.12, 0.16, 0.75, 0.78)),
+        ..Default::default()
+    });
+    shoot(&mut r, &dir, "shelf-crop-dark", &m, Scene::ExpShelf, false);
+    shoot(&mut r, &dir, "shelf-crop-light", &m, Scene::ExpShelf, true);
+    m.shelf_preview.as_mut().unwrap().view.zoom(1);
+    shoot(&mut r, &dir, "shelf-zoom-dark", &m, Scene::ExpShelf, false);
+    shoot(&mut r, &dir, "shelf-zoom-light", &m, Scene::ExpShelf, true);
+    m.shelf_preview.as_mut().unwrap().view.zoom(0);
+    {
+        let preview = m.shelf_preview.as_mut().unwrap();
+        preview.redacting = true;
+        let (sw, sh) = preview.image.as_ref().unwrap().as_ref().unwrap().dimensions;
+        preview.redactions.push(crate::convert::CropPixels {
+            source: (sw, sh),
+            left: sw / 6,
+            top: sh / 6,
+            right: sw / 3,
+            bottom: sh / 3,
+        });
+        preview.crop.as_mut().unwrap().selection = Some((0.5, 0.45, 0.85, 0.65));
+    }
+    shoot(
+        &mut r,
+        &dir,
+        "shelf-redact-dark",
+        &m,
+        Scene::ExpShelf,
+        false,
+    );
+    shoot(
+        &mut r,
+        &dir,
+        "shelf-redact-light",
+        &m,
+        Scene::ExpShelf,
+        true,
+    );
+    m.shelf_preview.as_mut().unwrap().redacting = false;
+    m.shelf_preview.as_mut().unwrap().redactions.clear();
+    m.shelf_preview.as_mut().unwrap().crop = None;
+    m.shelf_preview.as_mut().unwrap().rotate_clockwise();
+    shoot(
+        &mut r,
+        &dir,
+        "shelf-rotate-dark",
+        &m,
+        Scene::ExpShelf,
+        false,
+    );
+    shoot(
+        &mut r,
+        &dir,
+        "shelf-rotate-light",
+        &m,
+        Scene::ExpShelf,
+        true,
+    );
+    m.shelf_preview.as_mut().unwrap().turns = 0;
+    m.shelf_preview.as_mut().unwrap().image = Some(Err("fixture".into()));
+    shoot(
+        &mut r,
+        &dir,
+        "shelf-preview-error",
+        &m,
+        Scene::ExpShelf,
+        false,
+    );
+    m.shelf_preview = None;
+    m.expiring_shots.clear();
     // More than fit: scrolled two along, chevrons on both sides.
     let more = m.shelf.len() as u64;
     m.shelf.extend((0..4).map(|i| crate::shelf::ShelfItem {
@@ -1114,6 +1415,8 @@ fn snapshots() {
         name: format!("extra-{i}.txt"),
         is_dir: false,
         owned: false,
+        pinned: false,
+        collection: None,
     }));
     m.shelf_sel = None;
     m.shelf_off = 2;
@@ -1138,6 +1441,7 @@ fn snapshots() {
         watts: Some(31.0),
         mode: Mode::Balanced,
         mins_left: None,
+        mins_to_full: None,
     });
     m.charge_in = true;
     shoot(&mut r, &dir, "charge", &m, Scene::ExpCharge, false);
@@ -1804,6 +2108,20 @@ fn workflow_snapshots() {
                 light,
             );
         }
+        m.selected = Some(Panel::Inbox);
+        m.inbox.focus_only = true;
+        m.inbox.last_focus = Some((now, now));
+        m.inbox.filter = crate::ui_state::InboxFilter::Downloads;
+        shoot(
+            &mut r,
+            &dir,
+            &format!("workflow-inbox-focus-{variant}"),
+            &m,
+            Scene::ExpInbox,
+            light,
+        );
+        m.inbox.focus_only = false;
+        m.inbox.filter = crate::ui_state::InboxFilter::All;
         m.selected = Some(Panel::Search);
         m.typing = Some(crate::ui_state::Field::Search);
         for (name, query) in [
@@ -2173,6 +2491,7 @@ fn quality_of_life_snapshots() {
     let mut renderer = Renderer::offscreen(snap_scale()).unwrap();
     let now = Instant::now();
     let mut m = model();
+    m.timer_view = crate::ui_state::TimerView::Focus;
     m.timer_min = 25;
     shoot(
         &mut renderer,
@@ -2212,6 +2531,11 @@ fn quality_of_life_snapshots() {
         let name = format!("download-{i}.png");
         m.download_outcome(&name, std::path::Path::new(&name), now);
     }
+    let scale = snap_scale();
+    let mut renderer =
+        Renderer::offscreen_sized((600.0 * scale) as i32, (390.0 * scale) as i32, scale).unwrap();
+    m.panes.inbox = true;
+    m.selected = Some(Panel::Inbox);
     shoot(
         &mut renderer,
         &dir,
@@ -2219,6 +2543,15 @@ fn quality_of_life_snapshots() {
         &m,
         Scene::ExpInbox,
         false,
+    );
+    m.inbox.clear(None, now);
+    shoot(
+        &mut renderer,
+        &dir,
+        "qol-inbox-undo",
+        &m,
+        Scene::ExpInbox,
+        true,
     );
 }
 
@@ -2605,6 +2938,8 @@ fn clip_snapshots() {
             name: (*name).into(),
             is_dir: false,
             owned: false,
+            pinned: false,
+            collection: None,
         });
     }
     shoot(&mut r, &dir, "clips-and-tiles", &m, Scene::ExpShelf, false);

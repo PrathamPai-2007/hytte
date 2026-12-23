@@ -45,6 +45,7 @@ pub use scene::*;
 pub use script::*;
 pub use shelf::*;
 pub use tasks::*;
+pub use timer::TimerView;
 // Private to this module tree: the weather glow helper `scene` uses.
 use weather::*;
 
@@ -109,6 +110,7 @@ pub enum UiEvent {
     Task(TaskUpdate),
     /// Place search results for the query typed when search number `0` was current.
     Places(u64, String, Result<Vec<crate::weather::Place>, String>),
+    CurrencyResult(u64, crate::render::search::Conversion),
     /// The same for the wider (OpenStreetMap) search the user asked for.
     WidePlaces(u64, String, Result<Vec<crate::weather::Place>, String>),
     /// A forecast arrived (or the fetch failed).
@@ -124,6 +126,7 @@ pub enum UiEvent {
     Power(Option<crate::power::Battery>),
     DropDone(crate::drop::DropResult),
     DropQr(crate::shelf::ShelfItem),
+    DropNote(String),
     /// Listening ports, and each port's process with its ancestors (parent first).
     Ports(Vec<PortInfo>, std::collections::HashMap<u32, Vec<u32>>),
     /// A process has been using a lot of CPU or memory.
@@ -148,6 +151,9 @@ pub enum UiEvent {
     /// A Snipping Tool screenshot saved as a PNG: shelved, and tracked for its short stay.
     Screenshot(ShelfItem),
     Thumb(u64, Option<Arc<ArtBitmap>>),
+    ShelfPreviewReady(Instant, Result<Arc<ShelfPreviewImage>, String>),
+    ShelfCropSaved(Instant, Result<std::path::PathBuf, String>),
+    ShelfCropCopied(Instant, Result<Vec<u8>, String>),
     SetClipboard(String),
     DragEnter(crate::drop::DropKind),
     DragHover(Option<crate::transforms::Conv>),
@@ -248,6 +254,8 @@ pub struct Model {
     pub browsing: bool,
     pub search_edit: crate::textedit::TextEdit,
     pub search_selected: usize,
+    pub search_reminder_target: Option<u64>,
+    pub currency_lookup: crate::render::search::CurrencyLookup,
     pub browsed_pane: Option<Panel>,
     pub project_store: ProjectStore,
     pub project_selected: Option<String>,
@@ -263,6 +271,9 @@ pub struct Model {
     pub art_accent: Option<[f32; 3]>,
     /// `[general] adaptive_glow`: let the glow follow the album art.
     pub adaptive_glow: bool,
+    pub compact_music_indicator: bool,
+    pub compact_minimal: bool,
+    pub idle_width: u32,
     /// `[general] finish_peek_secs`: how long an agent's reply card stays; zero = no card.
     pub finish_peek: Duration,
     /// `[general] glow_strength`: multiplies the border glow.
@@ -339,9 +350,13 @@ pub struct Model {
     /// Today's agent time and turns (memory only).
     pub day: DayStats,
     pub shelf: Vec<ShelfItem>,
+    pub shelf_filter: ShelfFilter,
+    pub shelf_collection_id: Option<u64>,
+    pub shelf_collection_edit: crate::textedit::TextEdit,
     pub shelf_sel: Option<u64>,
-    pub screenshot_expiry: bool,
-    pub expiring_shots: std::collections::HashSet<u64>,
+    pub shelf_preview: Option<ShelfPreview>,
+    pub screenshot_lifetime: Duration,
+    pub expiring_shots: std::collections::HashMap<u64, Instant>,
     /// First shelf tile in view when there are more than `SHELF_VISIBLE`.
     pub shelf_off: usize,
     pub shelf_batch: Option<Vec<u64>>,
@@ -355,6 +370,11 @@ pub struct Model {
     pub timer: Option<crate::timer::Timer>,
     /// Right-click panel (set or inspect the timer).
     pub timer_panel: bool,
+    pub timer_view: TimerView,
+    pub stopwatch: crate::timer::Stopwatch,
+    pub countdowns: Vec<crate::timer::Countdown>,
+    pub countdown_alarm: Option<u64>,
+    pub pending_alarms: std::collections::VecDeque<(Option<u64>, crate::timer::Timer)>,
     /// Minutes the panel will start with (wheel / presets / typed digits).
     pub timer_min: u32,
     pub preset_edit: Option<crate::textedit::TextEdit>,
@@ -563,7 +583,10 @@ impl Model {
             self.timer_done = None;
         }
         if self.timer_done.is_none() {
-            self.focus_summary = None;
+            self.show_next_timer_alarm(now);
+            if self.timer_done.is_none() {
+                self.focus_summary = None;
+            }
         }
         if self.nudge.is_some_and(|n| now >= n.since + n.kind.hold()) {
             self.nudge = None;

@@ -7,6 +7,9 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+mod reminder;
+pub use reminder::{ReminderTime, Repeat};
+
 pub const MAX_ITEMS: usize = 200;
 pub const MAX_CHARS: usize = 2000;
 /// How long a temporary note, or a ticked to-do, stays.
@@ -33,6 +36,8 @@ pub struct Jot {
     pub done_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remind_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remind_repeat: Option<Repeat>,
 }
 
 impl Jot {
@@ -171,6 +176,7 @@ impl Store {
             expires_ms: (kind == Kind::Note && !keep).then_some(now + LIFE_MS),
             done_ms: None,
             remind_ms: None,
+            remind_repeat: None,
         });
         Some(id)
     }
@@ -216,10 +222,20 @@ impl Store {
         if let Some(j) = self.get_mut(id).filter(|j| j.kind == Kind::Todo) {
             j.done_ms = if j.done_ms.is_some() { None } else { Some(now) };
             j.remind_ms = None;
+            j.remind_repeat = None;
         }
     }
 
     pub fn set_reminder(&mut self, id: u64, deadline: Option<u64>) -> bool {
+        self.set_reminder_schedule(id, deadline, None)
+    }
+
+    pub fn set_reminder_schedule(
+        &mut self,
+        id: u64,
+        deadline: Option<u64>,
+        repeat: Option<Repeat>,
+    ) -> bool {
         let Some(item) = self
             .get_mut(id)
             .filter(|item| item.kind == Kind::Todo && item.done_ms.is_none())
@@ -227,6 +243,7 @@ impl Store {
             return false;
         };
         item.remind_ms = deadline;
+        item.remind_repeat = deadline.and(repeat);
         true
     }
 
@@ -234,15 +251,17 @@ impl Store {
         self.items
             .iter_mut()
             .filter_map(|item| {
-                if item.kind == Kind::Todo
-                    && item.done_ms.is_none()
-                    && item.remind_ms.is_some_and(|deadline| deadline <= now)
-                {
-                    item.remind_ms = None;
-                    Some((item.id, item.text.clone()))
-                } else {
-                    None
+                let deadline = item.remind_ms.filter(|deadline| *deadline <= now)?;
+                if item.kind != Kind::Todo || item.done_ms.is_some() {
+                    return None;
                 }
+                item.remind_ms = item
+                    .remind_repeat
+                    .and_then(|repeat| repeat.next_after(deadline, now));
+                if item.remind_ms.is_none() {
+                    item.remind_repeat = None;
+                }
+                Some((item.id, item.text.clone()))
             })
             .collect()
     }
@@ -311,6 +330,31 @@ mod tests {
         assert!(store.set_reminder(task, Some(40)));
         store.toggle(task, 30);
         assert!(store.take_reminders(40).is_empty());
+    }
+
+    #[test]
+    fn recurring_reminder_survives_restart_and_skips_missed_occurrences() {
+        let path =
+            std::env::temp_dir().join(format!("hytte-jot-repeat-{}.json", std::process::id()));
+        let at = |date| ReminderTime::local(date, "13:45").unwrap().deadline(0);
+        let start = at("2032-02-01");
+        let overdue = at("2032-02-17");
+        let next = at("2032-02-22");
+        let mut store = Store::default();
+        let id = store.add(Kind::Todo, "Send invoice", true, start).unwrap();
+        assert!(store.set_reminder_schedule(id, Some(start), Some(Repeat::Weekly)));
+        store.save(&path).unwrap();
+        let mut store = Store::load(&path, overdue);
+        assert_eq!(store.take_reminders(overdue), [(id, "Send invoice".into())]);
+        assert_eq!(store.next_deadline(), Some(next));
+        store.save(&path).unwrap();
+        let mut store = Store::load(&path, overdue);
+        assert!(store.take_reminders(overdue).is_empty());
+        store.toggle(id, overdue);
+        store.toggle(id, overdue);
+        assert!(store.take_reminders(next).is_empty());
+        assert_eq!(store.get(id).unwrap().remind_repeat, None);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

@@ -15,14 +15,13 @@ pub struct DropJob {
     pub op: Option<crate::transforms::Conv>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub enum DropKind {
     #[default]
     Keep,
     Image,
     Text {
-        qr: bool,
-        decode: bool,
+        secondary: Option<(&'static str, Conv)>,
     },
 }
 
@@ -47,9 +46,21 @@ impl DropJob {
             .map(str::trim)
             .filter(|s| !s.is_empty() && s.len() <= 2300)
         {
+            let json = ((text.starts_with('{') || text.starts_with('['))
+                && serde_json::from_str::<serde_json::Value>(text).is_ok())
+            .then_some(if text.contains('\n') {
+                "Minify JSON"
+            } else {
+                "Format JSON"
+            });
+            let context = json.map(|label| (label, Conv::Auto)).or_else(|| {
+                crate::transforms::decode(text).map(|(label, _, _)| (label, Conv::Decode))
+            });
             return DropKind::Text {
-                qr: true,
-                decode: crate::transforms::decode(text).is_some(),
+                secondary: context.or_else(|| {
+                    (text.chars().count() <= crate::jot::MAX_CHARS)
+                        .then_some(("Save note", Conv::SaveNote))
+                }),
             };
         }
         DropKind::Keep
@@ -64,10 +75,7 @@ impl DropKind {
                 Some(("Read text", Conv::Ocr)),
                 Some(("Copy as Markdown", Conv::Markdown)),
             ],
-            Self::Text { qr, decode } => [
-                qr.then_some(("QR code", Conv::Qr)),
-                decode.then_some(("Decode", Conv::Decode)),
-            ],
+            Self::Text { secondary } => [Some(("QR code", Conv::Qr)), secondary],
         }
     }
 }
@@ -198,9 +206,19 @@ mod tests {
             text: Some("a sentence".into()),
             op: None,
         };
-        assert_eq!(job.kind().actions(), [Some(("QR code", Conv::Qr)), None]);
+        assert_eq!(
+            job.kind().actions(),
+            [
+                Some(("QR code", Conv::Qr)),
+                Some(("Save note", Conv::SaveNote))
+            ]
+        );
         job.text = Some("#ff8800".into());
-        assert_eq!(job.kind().actions()[1], Some(("Decode", Conv::Decode)));
+        assert_eq!(job.kind().actions()[1], Some(("To RGB", Conv::Decode)));
+        job.text = Some(r#"{"a":1}"#.into());
+        assert_eq!(job.kind().actions()[1], Some(("Format JSON", Conv::Auto)));
+        job.op = Some(Conv::Auto);
+        assert_eq!(handle_job(&job).copy.as_deref(), Some("{\n  \"a\": 1\n}"));
         job.text = Some("a".repeat(2301));
         assert_eq!(job.kind(), DropKind::Keep);
     }

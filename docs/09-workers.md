@@ -79,7 +79,7 @@ Windows has no cheap "a socket started listening" event (ETW would be the upgrad
 1. `listeners()` calls `GetExtendedTcpTable` for IPv4 and IPv6 listening sockets with pids, keeping only sockets bound to "any" (`0.0.0.0` / `::`) or loopback.
 2. `filter()` drops pid 0 / 4, keeps only watched ports (or all with `show_all`), looks up exe names for the **remaining** rows last (it opens the process), drops known system hosts (`svchost.exe`, `lsass.exe`, `msedgewebview2.exe`, ...), removes IPv4/IPv6 duplicates and sorts by port.
 3. If the list changed, it walks each port's process up its ancestors (`hytte_proto::sys::ancestors`, one Toolhelp snapshot, ≤ 8 levels) and sends `UiEvent::Ports(ports, ancestors)`. `Model::task_for_port` ties a server to the running task whose pid is the server's own or an ancestor's, so the row shows the task's label and focuses its terminal.
-4. It waits on a condvar for `poll_secs` (5 s). `ports::request_refresh()` wakes it at once (pill opens, Tasks selected, after a kill, leaving game mode); `ports::reconfigure()` stores new settings the loop picks up before its next scan, then wakes it.
+4. It waits on a condvar for `poll_secs` (5 s) while either port or resource monitoring is active. During game mode or with both monitors disabled, the wait has no timeout. Opening the pill, selecting Tasks, completing a kill, editing either monitor's settings, and leaving game mode can wake it on demand.
 
 Before **Open** or **Kill**, the UI re-checks the same pid still listens on that port (`port_alive`), so a stale row is removed instead of killing the wrong process; `hytte_proto::ports::kill` refuses pids 0–4 and its own. The same module powers `hytte ports` and `hytte kill`.
 
@@ -87,7 +87,7 @@ Before **Open** or **Kill**, the UI re-checks the same pid still listens on that
 
 On every port-watcher tick the thread samples every process: a `CreateToolhelp32Snapshot` walk, then `GetProcessTimes` and `K32GetProcessMemoryInfo` (working set). CPU is time used since the last sample over elapsed wall time and core count (100 % = the whole machine); a sample under a second after the previous one (the pill opened and woke the thread) skips CPU as noise. The idle process, System (pid 4), `hytte.exe` and ourselves are exempt.
 
-`Tracker::update` is the pure part: a process must exceed `cpu_pct` for `secs` (defaults 70 % / 30 s) to alert, while memory (`mem_mb`, 4096) alerts at once (a level, not a burst). Each process alerts once; dropping below the limits or exiting forgets it, so a new burst alerts again. The thread sends `UiEvent::Hog`; the window shows the card unless the exe is in `hog_ignore` or another card is up. Off with `[hog] enabled = false`; a config edit applies at the next tick.
+`Tracker::update` is the pure part: a process must exceed `cpu_pct` for `secs` (defaults 70 % / 30 s) to alert, while memory (`mem_mb`, 4096) alerts at once (a level, not a burst). Each process alerts once; dropping below the limits or exiting forgets it, so a new burst alerts again. The thread sends `UiEvent::Hog`; the window shows the card unless the exe is in `hog_ignore` or another card is up. Set `[hog] enabled = false` to turn it off. A config edit wakes the worker to apply the change.
 
 ## Downloads (`downloads.rs`, `[downloads]`)
 

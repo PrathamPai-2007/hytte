@@ -24,6 +24,7 @@ pub(super) fn field_panel(f: Field) -> Panel {
         Field::Ask => Panel::Ask,
         Field::Search => Panel::Search,
         Field::Preset => Panel::Timer,
+        Field::ShelfCollection => Panel::Shelf,
     }
 }
 
@@ -111,11 +112,21 @@ impl Ui {
     }
 
     pub(super) fn open_search(&mut self, hwnd: HWND) {
+        self.open_search_with(hwnd, "", None);
+    }
+
+    pub(super) fn open_capture(&mut self, hwnd: HWND) {
+        self.open_search_with(hwnd, "note: ", None);
+    }
+
+    pub(super) fn open_search_with(&mut self, hwnd: HWND, text: &str, target: Option<u64>) {
         if self.model.panel() != Panel::Search {
             self.search_return = self.model.selected.filter(|&p| p != Panel::Search);
         }
         self.select_panel(Panel::Search);
+        self.model.search_reminder_target = target;
         self.model.search_edit = crate::textedit::TextEdit::new(96);
+        self.model.search_edit.insert(text);
         self.model.search_selected = 0;
         self.hover = true;
         self.begin_typing(hwnd, Field::Search);
@@ -123,10 +134,20 @@ impl Ui {
     }
 
     pub(super) fn activate_search(&mut self, hwnd: HWND, action: Action) {
+        if matches!(
+            action,
+            Action::SearchCalculation(None) | Action::SearchStatus(_)
+        ) {
+            return;
+        }
         if !crate::render::search::results(&self.model)
             .iter()
             .any(|result| result.action == action)
         {
+            return;
+        }
+        if let Action::SearchExample(input) = action {
+            self.open_search_with(hwnd, input, None);
             return;
         }
         if matches!(
@@ -134,6 +155,7 @@ impl Ui {
             Action::BrowsePane(_)
                 | Action::SearchScript(..)
                 | Action::SearchShelf(_)
+                | Action::SearchTodo(_)
                 | Action::SearchInbox(_)
                 | Action::OpenInbox(_)
                 | Action::OpenTimer
@@ -149,6 +171,19 @@ impl Ui {
             self.end_keyboard(true);
         }
         self.run_action(hwnd, action);
+    }
+
+    pub(super) fn activate_search_secondary(&mut self, hwnd: HWND, action: Action) {
+        let valid = crate::render::search::results(&self.model)
+            .iter()
+            .any(|row| {
+                crate::render::search::secondary(&self.model, &row.action)
+                    .is_some_and(|(_, candidate)| candidate == action)
+            });
+        if valid {
+            self.end_keyboard(true);
+            self.run_action(hwnd, action);
+        }
     }
 
     /// A character typed (UTF-16 unit: an emoji arrives as two).
@@ -207,9 +242,22 @@ impl Ui {
                 self.run_action(hwnd, Action::CancelPreset);
                 return;
             }
+            VK_ESCAPE if f == Field::ShelfCollection => {
+                self.run_action(hwnd, Action::CancelShelfCollection);
+                return;
+            }
             VK_ESCAPE => {
                 self.end_keyboard(true);
                 self.after_model_change(hwnd);
+                return;
+            }
+            VK_RETURN if ctrl && f == Field::Search => {
+                if let Some(action) = self.selected_search_result() {
+                    if let Some((_, extra)) = crate::render::search::secondary(&self.model, &action)
+                    {
+                        self.activate_search_secondary(hwnd, extra);
+                    }
+                }
                 return;
             }
             VK_RETURN => {
@@ -221,7 +269,11 @@ impl Ui {
                     .place_move(if VIRTUAL_KEY(vk) == VK_DOWN { 1 } else { -1 });
             }
             VK_TAB if matches!(f, Field::Search | Field::Preset) => {
-                self.model.end_typing();
+                if f == Field::Search {
+                    self.model.typing = None;
+                } else {
+                    self.model.end_typing();
+                }
                 self.kb_focus = None;
                 self.after_model_change(hwnd);
                 return;
@@ -243,6 +295,9 @@ impl Ui {
                     .min(last);
             }
             VIRTUAL_KEY(0x50) if ctrl && f == Field::Search => {
+                if self.model.search_edit.text().trim().is_empty() {
+                    return;
+                }
                 if let Some(action) = self.selected_search_result() {
                     if let Some(key) = crate::render::search::shortcut(&action) {
                         self.run_action(hwnd, Action::SearchPin(key));
@@ -298,6 +353,10 @@ impl Ui {
             Field::Ask => self.ask_send(),
             Field::Preset => {
                 self.run_action(hwnd, Action::SavePreset);
+                return;
+            }
+            Field::ShelfCollection => {
+                self.run_action(hwnd, Action::SaveShelfCollection);
                 return;
             }
             Field::Search => {

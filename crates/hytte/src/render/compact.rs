@@ -5,10 +5,10 @@ use super::*;
 impl Renderer {
     pub(super) fn idle(&self, fr: &Frame, w: f32, h: f32) {
         let m = fr.model;
-        let chips = (!m.ports.is_empty()) as u8 + (!m.shelf.is_empty()) as u8;
+        let chips = m.idle_badges();
         let lock = if m.mic_muted { LOCK_W } else { 0.0 };
         if chips == 0 {
-            if m.timer.is_some() {
+            if m.timer.is_some() || !m.countdowns.is_empty() {
                 return;
             }
             self.fill_rr(
@@ -281,6 +281,13 @@ impl Renderer {
         self.status_icon(t, ic[0], ic[1], now);
         self.hero_end(saved);
         let mut right = w - 14.0 - pad_r;
+        if m.compact_music_indicator
+            && (m.timer.is_some() || !m.countdowns.is_empty())
+            && m.media.as_ref().is_some_and(|media| media.playing)
+        {
+            self.glyph_s('\u{E8D6}', right - 9.0, h / 2.0 - 1.5, self.cc(BLUE, 0.86));
+            right -= 24.0;
+        }
         let n = m.visible_count();
         if n > 1 {
             // The count turns amber while any of them waits for you.

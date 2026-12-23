@@ -21,7 +21,10 @@ impl Ui {
                 t.long_break_min,
             );
             self.model.timer_panel = false;
-            crate::timer::save(None);
+            self.model.save_timers();
+        }
+        if self.model.finish_countdowns(wall, now) {
+            self.model.save_timers();
         }
         // 1 Hz redraw for the fuse, only while a timer runs; no timer = no wake-ups.
         match &self.model.timer {
@@ -100,7 +103,14 @@ impl Ui {
         }
         // A field only keeps focus while its pane is the one showing.
         if let Some(f) = self.model.typing {
-            if self.model.panel() != typing::field_panel(f) {
+            let owner = typing::field_panel(f);
+            let owns_focus = if f == crate::ui_state::Field::Preset {
+                self.model.preset_edit.is_some()
+                    && self.model.scene(self.hover, self.hidden()) == Scene::ExpTimer
+            } else {
+                self.model.panel() == owner
+            };
+            if !owns_focus {
                 self.end_keyboard(false);
             }
         }
@@ -184,13 +194,54 @@ impl Ui {
         if let Some(deadline) = inbox_deadline {
             next = Some(next.map_or(deadline, |n| n.min(deadline)));
         }
+        if let Some(wait) = self
+            .model
+            .countdowns
+            .iter()
+            .filter(|entry| entry.timer.paused_ms.is_none())
+            .map(|entry| entry.timer.remaining_ms(wall))
+            .min()
+        {
+            let scene = self.model.scene(self.hover, self.hidden());
+            let visible = matches!(
+                scene,
+                Scene::Idle | Scene::CompactTask | Scene::CompactMedia
+            ) || (self.model.timer_view == crate::ui_state::TimerView::Countdowns
+                && scene == Scene::ExpTimer);
+            let deadline = now + Duration::from_millis(if visible { wait.min(1000) } else { wait });
+            next = Some(next.map_or(deadline, |n| n.min(deadline)));
+        }
+        if self.model.timer_view == crate::ui_state::TimerView::Stopwatch
+            && self.model.stopwatch.running()
+            && self.model.scene(self.hover, self.hidden()) == Scene::ExpTimer
+        {
+            let elapsed = self.model.stopwatch.elapsed(now);
+            let deadline = now + Duration::from_millis(1000 - u64::from(elapsed.subsec_millis()));
+            next = Some(next.map_or(deadline, |n| n.min(deadline)));
+        }
+        let currency_query = (self.model.panel() == Panel::Search)
+            .then(|| crate::render::search::currency_query(&self.model))
+            .flatten();
+        self.model.currency_lookup.update(currency_query, now);
+        if let Some((generation, query)) = self.model.currency_lookup.start(now) {
+            let shared = self.shared.clone();
+            std::thread::spawn(move || {
+                crate::proc::eco_thread();
+                push_event(&shared, UiEvent::CurrencyResult(generation, query.fetch()));
+            });
+        }
+        if let Some(deadline) = self.model.currency_lookup.deadline() {
+            next = Some(next.map_or(deadline, |n| n.min(deadline)));
+        }
         // A card that expired or was dismissed answers its waiting script with a hang-up.
         let model = &self.model;
         self.card_waits.retain(|(id, _)| model.has_card(id));
         match next {
             Some(next) => unsafe {
-                let ms = next.saturating_duration_since(now).as_millis() as u32 + 20;
-                SetTimer(Some(hwnd), T_EXPIRE, ms.max(20), None);
+                let ms = next.saturating_duration_since(now).as_millis() + 20;
+                // SetTimer accepts at most USER_TIMER_MAXIMUM; wake and recheck
+                // longer deadlines rather than wrapping the delay.
+                SetTimer(Some(hwnd), T_EXPIRE, ms.min(0x7fff_ffff) as u32, None);
             },
             None => unsafe {
                 let _ = KillTimer(Some(hwnd), T_EXPIRE);
@@ -389,6 +440,14 @@ impl Ui {
             1
         } else if open {
             stride(refresh_hz(), AMBIENT_OPEN_HZ)
+        } else if self.anim.scene == Scene::CompactTask
+            && !legacy_pacing_benchmark()
+            && self
+                .model
+                .primary()
+                .is_some_and(|task| task.running() && !task.needs_input())
+        {
+            stride(refresh_hz(), AMBIENT_BACKGROUND_TASK_HZ)
         } else {
             stride(refresh_hz(), AMBIENT_COLLAPSED_HZ)
         };

@@ -55,7 +55,7 @@ Does **not** protect against software already running as you with shell or file 
 
 ### A pack that asks again
 
-Pack cards are asked once a session, keyed by folder, `pane.toml` hash and the version `hytte pack` installed (`registry::version_of`), so an update that changes only a script still asks. Keys of packs that are no longer waiting are dropped on every rescan (`Ui::ask_packs`), and `hytte pack install | update | remove` drop the old answer *before* touching the files, so the rescan the file change causes finds no stale approval.
+Pack cards are asked once a session, keyed by folder, `pane.toml` hash and the installed version (`registry::version_of`). An update that changes only a script still asks. Rescans drop keys for packs that are no longer waiting. Install and update clear any old answer before writing the new files. Uninstall clears the answer after successful removal.
 
 ### Limits worth knowing
 
@@ -101,12 +101,14 @@ The SHA-256 is implemented in `registry.rs` (about 50 lines, tested against the 
 |---|---|
 | `search [word]` | Lists name, version, description; matches name or description. |
 | `info <name>` | Downloads and verifies the files, then prints the pane's command, `every`, each action and its command, the file list and a reminder to read the scripts. Nothing is written. |
-| `install <name>` | Refuses a pack that needs a newer Hytte (`min_hytte`), refuses an existing folder (says "update" if `hytte pack` made it, "left alone" if you did), verifies, writes the files and `.hytte-pack.json` (name, version, source, file list). |
+| `install <name>` | Refuses packs that need a newer Hytte and detects conflicts with existing files. Verifies the payload, creates the pack files and writes `.hytte-pack.json`. A retained folder can be reused when its files do not conflict. |
 | `update [name]` | One pack or all installed. Same version: "up to date". Otherwise fetches and verifies, overwrites the listed files, deletes files the old version had and the new one lacks, and **never touches other files** (your `repo.txt`). |
 | `remove <name>` | Only for a folder with the marker; deletes the files the marker lists; if you added files the folder stays and says so. |
 | `list` | Installed names and versions. |
 
 An agent-made pane (`.hytte-agent`) and a registry pack (`.hytte-pack.json`) are separate: each tool refuses the other's folders.
+
+Settings uses the catalog bundled from `examples/panes` at build time. Its pack list combines install records with local folders that contain a pane manifest. For a local pane without a usable install record, Settings moves the whole folder outside `panes` after confirmation. The regular pack verifier still runs on bundled files, and Hytte still asks for approval before running the pack.
 
 ### Publishing a pack
 

@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+pub const DEFAULT_SEARCH_HOTKEY: &str = "Win+Shift+Q";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct General {
@@ -16,6 +18,9 @@ pub struct General {
     pub monitor: String,
     /// Tint the media glow with the album art's dominant colour.
     pub adaptive_glow: bool,
+    pub compact_music_indicator: bool,
+    pub compact_minimal: bool,
+    pub idle_width: u32,
     /// The coloured glow around the pill. Off by default.
     pub glow: bool,
     /// How strong the border glow is while `glow` is on: 1.0 is the original look, 0 is none.
@@ -66,6 +71,8 @@ pub struct General {
     /// Global hotkey that opens Notes with the cursor ready, e.g. "Win+Alt+J". Empty = off.
     pub note_hotkey: String,
     pub search_hotkey: String,
+    /// Global hotkey that opens Search ready to capture a note. Empty = off.
+    pub capture_hotkey: String,
     /// Colour theme of the pill body: "graphite", "aurora", "ember", "moss", "dusk" or "accent".
     pub skin: String,
 }
@@ -105,12 +112,13 @@ pub fn in_quiet_hours(spec: &str, now_min: u32) -> bool {
 pub static HOTKEYS_TAKEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// The hotkey settings, in the order of their bits in [`HOTKEYS_TAKEN`].
-pub const HOTKEY_KEYS: [&str; 5] = [
+pub const HOTKEY_KEYS: [&str; 6] = [
     "general.hotkey",
     "general.monitor_hotkey",
     "general.note_hotkey",
     "ai.hotkey",
     "general.search_hotkey",
+    "general.capture_hotkey",
 ];
 
 /// Whether Windows refused the hotkey in setting `key`.
@@ -195,6 +203,9 @@ impl Default for General {
             add_to_path: true,
             monitor: "primary".into(),
             adaptive_glow: true,
+            compact_music_indicator: false,
+            compact_minimal: false,
+            idle_width: 120,
             glow: false,
             // 70 % of the settings slider (`render::GLOW_MAX`).
             glow_strength: 1.75,
@@ -221,7 +232,8 @@ impl Default for General {
             hide_from_capture: false,
             check_updates: true,
             note_hotkey: String::new(),
-            search_hotkey: String::new(),
+            search_hotkey: DEFAULT_SEARCH_HOTKEY.into(),
+            capture_hotkey: String::new(),
             skin: "graphite".into(),
         }
     }
@@ -426,6 +438,7 @@ impl Default for Hog {
 pub struct Agent {
     pub peek_secs: u64,
     pub sound: bool,
+    pub sound_file: String,
     /// A working agent that has said nothing for this long shows "quiet" (0 = never). A label
     /// only: no sound, no alert.
     pub quiet_after_secs: u64,
@@ -435,6 +448,7 @@ impl Default for Agent {
         Self {
             peek_secs: 6,
             sound: true,
+            sound_file: String::new(),
             quiet_after_secs: 300,
         }
     }
@@ -445,6 +459,7 @@ impl Default for Agent {
 pub struct Timer {
     pub presets: BTreeMap<String, u32>,
     pub sound: bool,
+    pub sound_file: String,
     pub break_min: u32,
     pub long_break_min: u32,
     /// Focus sessions before a long break.
@@ -456,6 +471,7 @@ impl Default for Timer {
     fn default() -> Self {
         Self {
             sound: true,
+            sound_file: String::new(),
             break_min: 5,
             long_break_min: 15,
             rounds: 2,
@@ -645,6 +661,7 @@ pub struct Notifications {
     pub meetings: Delivery,
     pub reminders: Delivery,
     pub presentation: bool,
+    pub task_sound_file: String,
 }
 
 impl Default for Notifications {
@@ -657,6 +674,7 @@ impl Default for Notifications {
             meetings: Delivery::Interrupt,
             reminders: Delivery::Interrupt,
             presentation: false,
+            task_sound_file: String::new(),
         }
     }
 }
@@ -1465,6 +1483,21 @@ script3x = false
         .is_some());
         c.panes.set_script(0, true);
         assert!(c.panes.script_on(0) && !toml::to_string_pretty(&c).unwrap().contains("script1 "));
+    }
+
+    #[test]
+    fn search_shortcut_defaults_without_overwriting_saved_choices() {
+        let default: Config = toml::from_str("[general]\ntheme = 'dark'").unwrap();
+        assert_eq!(default.general.search_hotkey, "Win+Shift+Q");
+        assert_eq!(
+            parse_hotkey(&default.general.search_hotkey),
+            Some((MOD_WIN | MOD_SHIFT, u32::from(b'Q')))
+        );
+        for saved in ["", "Ctrl+Alt+F9"] {
+            let cfg: Config =
+                toml::from_str(&format!("[general]\nsearch_hotkey = '{saved}'")).unwrap();
+            assert_eq!(cfg.general.search_hotkey, saved);
+        }
     }
 
     #[test]

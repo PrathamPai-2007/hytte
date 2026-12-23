@@ -9,6 +9,7 @@
 //! Nothing here runs a pack's code.
 
 use serde::{Deserialize, Serialize};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// Where packs come from unless `--source` says otherwise.
@@ -61,6 +62,24 @@ pub trait Source {
 
 pub struct Remote(pub String);
 pub struct Local(pub PathBuf);
+pub struct Bundled;
+
+impl Source for Bundled {
+    fn get(&self, rel: &str, max: u64) -> Result<Vec<u8>, String> {
+        const FILES: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/pane_catalog.rs"));
+        let idx = FILES
+            .binary_search_by_key(&rel, |(name, _)| *name)
+            .map_err(|_| format!("The bundled catalog is missing {rel}"))?;
+        let bytes = FILES[idx].1;
+        if bytes.len() as u64 > max {
+            return Err(format!("{rel} is bigger than {max} bytes"));
+        }
+        Ok(bytes.to_vec())
+    }
+    fn label(&self) -> String {
+        "Hytte bundled catalog".into()
+    }
+}
 
 impl Source for Remote {
     fn get(&self, rel: &str, max: u64) -> Result<Vec<u8>, String> {
@@ -346,6 +365,26 @@ fn read_marker(dir: &Path) -> Option<Installed> {
     serde_json::from_slice(&std::fs::read(dir.join(MARKER)).ok()?).ok()
 }
 
+fn regular_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if meta.file_attributes() & 0x400 != 0 {
+                return false;
+            }
+        }
+        meta.file_type().is_dir()
+    })
+}
+
+fn pack_folder_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.ends_with(['.', ' '])
+        && !name.contains(['/', '\\', ':'])
+        && Path::new(name).file_name().is_some_and(|part| part == name)
+}
+
 /// The version `hytte pack` installed into this folder, or empty: part of what makes a pack's
 /// card "new", since an update may change a script while `pane.toml` stays the same.
 pub fn version_of(dir: &Path) -> String {
@@ -375,17 +414,26 @@ pub fn install(
     let e = find(index, name)?;
     too_new(e, current)?;
     let dir = packs.join(&e.name);
-    if dir.exists() {
-        return Err(match read_marker(&dir) {
-            Some(m) => format!(
+    if regular_dir(packs) && regular_dir(&dir) {
+        if let Some(marker) = read_marker(&dir).filter(|marker| marker.name == e.name) {
+            return Err(format!(
                 "{} {} is already installed (try `hytte pack update {}`)",
-                e.name, m.version, e.name
-            ),
-            None => format!(
-                "the folder {} already exists and was not installed by `hytte pack`; it is left alone",
-                dir.display()
-            ),
-        });
+                e.name, marker.version, e.name
+            ));
+        }
+    }
+    for file in e
+        .files
+        .iter()
+        .map(|file| file.path.as_str())
+        .chain([MARKER])
+    {
+        if dir.join(file).symlink_metadata().is_ok() {
+            return Err(format!(
+                "{} already contains {file} not installed by this catalog. Uninstall the existing pane first.",
+                e.name
+            ));
+        }
     }
     let files = fetch_files(src, e)?;
     let m = Installed {
@@ -394,15 +442,39 @@ pub fn install(
         source: src.label(),
         files: e.files.iter().map(|f| f.path.clone()).collect(),
     };
-    // Reserve the folder after downloading. Settings and the CLI can install concurrently.
     std::fs::create_dir_all(packs)
         .map_err(|err| format!("couldn't create {}: {err}", packs.display()))?;
-    std::fs::create_dir(&dir).map_err(|err| format!("couldn't create {}: {err}", dir.display()))?;
+    if !regular_dir(packs) {
+        return Err("The panes folder must be a regular directory".into());
+    }
+    let made_dir = match std::fs::create_dir(&dir) {
+        Ok(()) => true,
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists && regular_dir(&dir) => false,
+        Err(err) => return Err(format!("couldn't create {}: {err}", dir.display())),
+    };
     // Before the files land: the pill rescans when they do, and must find no old answer.
     forget(&e.name);
-    if let Err(err) = write_files(&dir, &files, &m) {
-        let _ = std::fs::remove_dir_all(&dir);
-        return Err(err);
+    let marker = serde_json::to_vec_pretty(&m).map_err(|err| err.to_string())?;
+    let mut created = Vec::new();
+    for (name, bytes) in files
+        .iter()
+        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+        .chain([(MARKER, marker.as_slice())])
+    {
+        let path = dir.join(name);
+        let written = std::fs::File::create_new(&path).and_then(|mut file| {
+            created.push(path);
+            file.write_all(bytes)
+        });
+        if let Err(err) = written {
+            for file in created {
+                let _ = std::fs::remove_file(file);
+            }
+            if made_dir {
+                let _ = std::fs::remove_dir(&dir);
+            }
+            return Err(format!("Could not install {}'s {name}: {err}", e.name));
+        }
     }
     Ok(format!("Installed {} {}. {NEXT}", e.name, e.version))
 }
@@ -485,15 +557,28 @@ pub fn remove(packs: &Path, name: &str, forget: &dyn Fn(&str)) -> Result<String,
         return Err(format!("\"{n}\" is not a pack name"));
     }
     let dir = packs.join(n);
-    let Some(m) = read_marker(&dir) else {
+    let Some(m) = (regular_dir(packs) && regular_dir(&dir))
+        .then(|| read_marker(&dir))
+        .flatten()
+        .filter(|m| m.name == n)
+    else {
         return Err(format!(
             "\"{n}\" was not installed by `hytte pack`: delete its folder yourself if you want it gone"
         ));
     };
-    for f in m.files.iter().filter(|f| safe_file(f)) {
-        let _ = std::fs::remove_file(dir.join(f));
+    for f in m
+        .files
+        .iter()
+        .filter(|f| safe_file(f) && f.as_str() != MARKER)
+    {
+        if let Err(err) = std::fs::remove_file(dir.join(f)) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                return Err(format!("Could not remove {n}'s {f}: {err}. Retry uninstall when the file is available."));
+            }
+        }
     }
-    let _ = std::fs::remove_file(dir.join(MARKER));
+    std::fs::remove_file(dir.join(MARKER))
+        .map_err(|err| format!("Could not finish uninstalling {n}: {err}"))?;
     forget(n);
     match std::fs::remove_dir(&dir) {
         Ok(()) => Ok(format!("Removed {n}.")),
@@ -509,12 +594,88 @@ pub fn installed(packs: &Path) -> Vec<(String, String)> {
     let mut v: Vec<(String, String)> = std::fs::read_dir(packs)
         .map(|d| {
             d.flatten()
-                .filter_map(|e| read_marker(&e.path()).map(|m| (m.name, m.version)))
+                .filter_map(|e| {
+                    let name = e.file_name().into_string().ok()?;
+                    let path = e.path();
+                    let marker = regular_dir(&path).then(|| read_marker(&path)).flatten()?;
+                    (name == marker.name && name == crate::packs::prefix(&name))
+                        .then_some((name, marker.version))
+                })
                 .collect()
         })
         .unwrap_or_default();
     v.sort();
     v
+}
+
+/// Settings also lists unpacked panes and panes with old or unreadable install records.
+pub fn local_panes(packs: &Path) -> std::collections::BTreeMap<String, String> {
+    let mut panes: std::collections::BTreeMap<_, _> = installed(packs).into_iter().collect();
+    if let Ok(entries) = std::fs::read_dir(packs) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(name) = entry
+                .file_name()
+                .into_string()
+                .ok()
+                .filter(|name| pack_folder_name(name))
+            else {
+                continue;
+            };
+            if regular_dir(&path)
+                && (path.join("pane.toml").is_file()
+                    || path.join(MARKER).symlink_metadata().is_ok())
+            {
+                panes.entry(name).or_default();
+            }
+        }
+    }
+    panes
+}
+
+pub fn archive_local_pane(
+    packs: &Path,
+    name: &str,
+    forget: &dyn Fn(&str),
+) -> Result<String, String> {
+    if !pack_folder_name(name) || !regular_dir(packs) {
+        return Err("Invalid local pane folder".into());
+    }
+    let dir = packs.join(name);
+    if !regular_dir(&dir)
+        || !(dir.join("pane.toml").is_file() || dir.join(MARKER).symlink_metadata().is_ok())
+    {
+        return Err("The local pane folder is no longer available".into());
+    }
+    if name == crate::packs::prefix(name)
+        && read_marker(&dir).is_some_and(|marker| marker.name == name)
+    {
+        return Err("This pane is now managed by the catalog. Retry uninstall.".into());
+    }
+    let root = packs.with_file_name("removed-pane-packs");
+    std::fs::create_dir_all(&root).map_err(|err| format!("Could not open the archive: {err}"))?;
+    if !regular_dir(&root) {
+        return Err("The pane archive must be a regular directory".into());
+    }
+    for number in 1..=1000 {
+        let archive = root.join(format!("{name}-{number}"));
+        match std::fs::create_dir(&archive) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(format!("Could not create a pane archive: {err}")),
+        }
+        let saved = archive.join(name);
+        if let Err(err) = std::fs::rename(&dir, &saved) {
+            let _ = std::fs::remove_dir(&archive);
+            return Err(format!("Could not move {name} to the archive: {err}"));
+        }
+        forget(name);
+        return Ok(format!(
+            "Removed {name}. Its files were moved to {}.",
+            saved.display()
+        ));
+    }
+    Err("The pane archive has no free folder names".into())
 }
 
 #[cfg(test)]
@@ -736,11 +897,100 @@ mod tests {
         assert!(msg.contains("your other files"), "{msg}");
         let d = f.packs.join("demo");
         assert!(d.join("repo.txt").exists() && !d.join("pane.toml").exists());
+        install(
+            &src(&f),
+            std::slice::from_ref(&f.entry),
+            &f.packs,
+            "demo",
+            "1.9.3",
+            &|_| {},
+        )
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(d.join("repo.txt")).unwrap(), "mine");
         // A pack it didn't install, or a name that climbs out: refused.
         std::fs::create_dir_all(f.packs.join("hand")).unwrap();
         assert!(remove(&f.packs, "hand", &|_| {}).is_err());
         assert!(remove(&f.packs, "..", &|_| {}).is_err());
         assert!(remove(&f.packs, r"..\x", &|_| {}).is_err());
+        let _ = std::fs::remove_dir_all(&f.root);
+    }
+
+    #[test]
+    fn bundles_every_catalog_file_and_archives_a_markerless_legacy_pane() {
+        let index = load_index(&Bundled).unwrap();
+        for entry in &index {
+            fetch_files(&Bundled, entry).unwrap();
+        }
+        let f = fixture("legacy", &files());
+        let old = f.packs.join("demo");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("pane.toml"), TOML).unwrap();
+        std::fs::write(old.join("repo.txt"), "mine").unwrap();
+        assert_eq!(
+            local_panes(&f.packs).get("demo").map(String::as_str),
+            Some("")
+        );
+        let removed = RefCell::new(Vec::new());
+        archive_local_pane(&f.packs, "demo", &|name| {
+            removed.borrow_mut().push(name.to_owned())
+        })
+        .unwrap();
+        assert_eq!(&*removed.borrow(), &["demo"]);
+        assert!(local_panes(&f.packs).is_empty());
+        let saved = f
+            .packs
+            .with_file_name("removed-pane-packs")
+            .join("demo-1/demo");
+        assert_eq!(
+            std::fs::read_to_string(saved.join("repo.txt")).unwrap(),
+            "mine"
+        );
+        assert!(saved.join("pane.toml").exists());
+        install(
+            &src(&f),
+            std::slice::from_ref(&f.entry),
+            &f.packs,
+            "demo",
+            "1.9.3",
+            &|_| {},
+        )
+        .unwrap();
+        assert_eq!(
+            local_panes(&f.packs).get("demo").map(String::as_str),
+            Some("1.0.0")
+        );
+        assert!(archive_local_pane(&f.packs, "demo", &|_| {}).is_err());
+        assert!(old.join("pane.toml").is_file());
+        let _ = std::fs::remove_dir_all(&f.root);
+    }
+
+    #[test]
+    fn failed_removal_preserves_the_marker_for_retry() {
+        let f = fixture("retry-remove", &files());
+        install(
+            &src(&f),
+            std::slice::from_ref(&f.entry),
+            &f.packs,
+            "demo",
+            "1.9.3",
+            &|_| {},
+        )
+        .unwrap();
+        let dir = f.packs.join("demo");
+        let blocked = dir.join("pane.toml");
+        std::fs::remove_file(&blocked).unwrap();
+        std::fs::create_dir(&blocked).unwrap();
+
+        let forgotten = std::cell::Cell::new(false);
+        let forget = |_: &str| forgotten.set(true);
+        assert!(remove(&f.packs, "demo", &forget).is_err());
+        assert_eq!(installed(&f.packs).len(), 1);
+        assert!(!forgotten.get());
+
+        std::fs::remove_dir(&blocked).unwrap();
+        remove(&f.packs, "demo", &forget).unwrap();
+        assert!(installed(&f.packs).is_empty());
+        assert!(forgotten.get());
         let _ = std::fs::remove_dir_all(&f.root);
     }
 

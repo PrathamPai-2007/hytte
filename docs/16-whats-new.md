@@ -2,6 +2,18 @@
 
 What changed in each version, newest first. Each version ends with a short note for people who change Hytte.
 
+## 1.13.0
+
+- **Countdown, Focus and Stopwatch.** Timer has its own pane. Run up to six countdowns alongside a focus session, pause or extend them individually, and record and copy stopwatch laps. [Timer and stopwatch](../manual/06-everyday-tools.md#timer-and-focus-sessions)
+- **Search tools and quick capture.** Open Search with **Win + Shift + Q** by default. Empty Search suggests everyday tools. Type arithmetic, unit conversions, or a currency pair such as `1 USD to INR` to see the answer inline. Currency conversion requires a live lookup from Frankfurter. Search shows invalid currency codes, connection errors and unavailable rates inline. Capture a note or to-do, or preview a one-off, daily or weekly reminder before saving. [Search manual](../manual/12-search.md)
+- **Screenshot editing and Shelf organization.** Zoom, pan, rotate, crop and apply opaque redactions before copying or saving a new PNG. Float a preview above other apps or read text from an unedited image. Pin Shelf items or assign them to named collections. Select multiple items to drag them together, copy files to a folder, or export a ZIP. [Shelf manual](../manual/05-shelf.md)
+- **Pane packs in Settings.** Install from the included catalog offline and uninstall from the same list. Hytte archives older local panes that have no install record. Reinstalling a catalog pack can reuse the folder and keep files you added. [Pane store manual](../manual/11-pane-store.md)
+- **Inbox and Settings.** Inbox has a narrower layout, expandable repeat groups, pins, 15-minute snoozes, and a Clear action that applies to the current view. Settings can show changed values, flag duplicate Hytte hotkeys and use local WAV sounds for supported events. You can choose a minimal collapsed pill and adjust its idle width. Battery shows an estimated time to full when Windows reports a usable charging rate. [Settings manual](../manual/07-settings.md)
+
+- **Animation and background polling.** Hytte draws quiet collapsed animations less often. The dev server worker sleeps when both port and resource monitoring are disabled, and resumes when either is enabled. [Performance notes](12-performance.md)
+
+For contributors, `ui_state/timer.rs` owns the timer pane mode and alarm ordering, `jot/reminder.rs` converts local reminder schedules, and `registry.rs` shares pack installation and removal logic between Settings and the CLI.
+
 ## 1.12.2
 
 - **Search is easier to browse and use from the keyboard.** Filter by category, use typed prefixes such as `notes:`, and press **Ctrl + P** to pin a result. Exact matches appear ahead of approximate matches. Open Search with an empty query to see waiting agents, pins, and recent projects. [Search manual](../manual/12-search.md)

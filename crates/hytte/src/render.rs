@@ -59,6 +59,11 @@ pub use settings_table::*;
 const STAGGER_STEP: f32 = 0.06;
 const STAGGER_GROUPS: u8 = 5;
 
+type ShelfPreviewBitmap = (
+    std::sync::Arc<crate::ui_state::ShelfPreviewImage>,
+    Option<ID2D1Bitmap>,
+);
+
 /// Notes or to-dos with where each was drawn.
 type JotRows = Vec<(crate::jot::Jot, f32)>;
 
@@ -71,8 +76,17 @@ pub enum Action {
     BrowsePacks,
     PackInfo(String),
     InstallPack(String),
+    ConfirmUninstallPack(String),
+    UninstallPack(String),
+    CancelUninstallPack,
     DismissTask(String),
     CopyText(String),
+    SearchCalculation(Option<String>),
+    SearchCurrency(String, String),
+    SearchStatus(&'static str),
+    SearchTodo(u64),
+    SearchCapture(crate::jot::Kind, String, Option<crate::jot::ReminderTime>),
+    SearchSchedule(u64, crate::jot::ReminderTime),
     OpenPath(PathBuf),
     DismissChip,
     /// One of a chip's extra buttons.
@@ -90,8 +104,12 @@ pub enum Action {
     OpenInbox(bool),
     InboxPage(i32),
     InboxFilter(crate::ui_state::InboxFilter),
+    InboxPin(crate::ui_state::OutcomeKey),
+    InboxSnooze(crate::ui_state::OutcomeKey),
+    InboxGroup(crate::ui_state::OutcomeKey),
     ClearInbox(Option<crate::ui_state::OutcomeKey>),
     UndoInbox,
+    MarkInboxRead,
     CopyInboxError(crate::ui_state::OutcomeKey),
     InboxTask(String, InboxTaskAction),
     InboxTerminal(String, Instant),
@@ -102,11 +120,13 @@ pub enum Action {
     SelectPanel(Panel),
     BrowsePane(Panel),
     SearchPage(i32),
+    SearchExample(&'static str),
     SearchFilter(&'static str),
     SearchShelf(u64),
     SearchInbox(crate::ui_state::OutcomeKey),
     SearchSettings(String),
     SearchResult(Box<Action>),
+    SearchSecondary(Box<Action>),
     SearchFocus(u32),
     SearchFocusPreset(String),
     SearchScript(String, Option<String>),
@@ -135,6 +155,24 @@ pub enum Action {
     /// arms ("Restart?"), second confirms, like Stop.
     RestartPort(u16, u32, String),
     ShelfTile(u64),
+    ShelfFilter(crate::ui_state::ShelfFilter),
+    ShelfPin(u64),
+    ShelfCollection(u64),
+    SaveShelfCollection,
+    CancelShelfCollection,
+    ShelfPreview(u64),
+    ShelfPreviewBack,
+    ShelfPreviewRotate,
+    ShelfPreviewZoom(i8),
+    ShelfPreviewPan(i8, i8),
+    ShelfFloat,
+    ShelfRedactToggle,
+    ShelfRedactApply,
+    ShelfRedactUndo,
+    ShelfCropToggle,
+    ShelfCropArea,
+    ShelfCropSave,
+    ShelfCropCopy,
     ShelfBatch,
     BatchSelect(u64),
     BatchRun(crate::convert::BatchOp),
@@ -181,7 +219,7 @@ pub enum Action {
     ToggleApps,
     /// Keep-awake tile: off -> an hour -> on -> off.
     CycleAwake,
-    /// Timer tile: the running timer's pane, or the setup card.
+    /// Open the Timer pane or its standalone setup card.
     OpenTimer,
     /// Timer setup: minutes up (+1) or down (-1) one wheel notch.
     TimerNudge(i32),
@@ -199,6 +237,17 @@ pub enum Action {
     TimerDismiss,
     /// Close the timer setup card.
     TimerClose,
+    TimerView(crate::ui_state::TimerView),
+    StopwatchToggle,
+    StopwatchLap,
+    StopwatchReset,
+    StopwatchCopy,
+    PickNotificationSound(&'static str),
+    PreviewNotificationSound(&'static str),
+    CountdownStart(Option<(u32, String)>),
+    CountdownPause(u64),
+    CountdownExtend(u64),
+    CountdownStop(u64),
     SetPowerMode(Mode),
     /// Run a failed command again in a new terminal window (task id).
     Rerun(String),
@@ -284,10 +333,14 @@ pub struct PackBrowser {
     pub detail: Option<String>,
     pub status: Option<String>,
     pub busy: bool,
-    pub installed: std::collections::HashSet<String>,
+    pub installed: std::collections::BTreeMap<String, String>,
+    pub confirm_remove: Option<String>,
 }
 
 impl PackBrowser {
+    const TERMS: &'static str =
+        "panes pane packs browse store install installed uninstall remove archive";
+
     fn matches(entry: &crate::registry::Entry, query: &str) -> bool {
         entry.name.contains(query) || entry.description.to_lowercase().contains(query)
     }
@@ -335,6 +388,8 @@ pub struct Hit {
     /// Canvas-logical rect: left, top, right, bottom.
     pub rect: (f32, f32, f32, f32),
     pub action: Action,
+    /// Full image rect for a crop hit clipped to the preview viewport.
+    pub crop_image: Option<crate::ui_state::CropBounds>,
 }
 
 /// Device/logical size of the region actually drawn and presented this frame.
@@ -457,6 +512,7 @@ pub struct Renderer {
     hits: RefCell<Vec<Hit>>,
     art: RefCell<Option<ID2D1Bitmap>>,
     thumbs: RefCell<HashMap<u64, ID2D1Bitmap>>,
+    shelf_preview_bitmap: RefCell<Option<ShelfPreviewBitmap>>,
     art_gen: Cell<u32>,
     /// Cached gradient brushes (see `body_brush` / `shimmer_brush`).
     /// One slot per `Grad`, rebuilt only when its key (colour, theme) changes.
@@ -755,6 +811,7 @@ impl Renderer {
                 hits: RefCell::new(vec![]),
                 art: RefCell::new(None),
                 thumbs: RefCell::new(HashMap::new()),
+                shelf_preview_bitmap: RefCell::new(None),
                 art_gen: Cell::new(u32::MAX),
                 grads: RefCell::new(Default::default()),
                 wide: RefCell::new(Vec::new()),
@@ -953,6 +1010,7 @@ impl Renderer {
             .begin(fr.dt as f64, !fr.anim.reduce);
         self.reduced.set(fr.anim.reduce);
         self.sync_art(fr.model);
+        self.sync_shelf_preview(fr.model);
         let (pw, ph) = (fr.anim.rect.w.pos as f32, fr.anim.rect.h.pos as f32);
         let ox = (crop.w_log - pw) / 2.0;
         self.ox.set(ox);
@@ -1057,6 +1115,38 @@ impl Renderer {
             }
         }
         let q = view.query.trim().to_lowercase();
+        let changed_only = q == "changed settings" || q == "changed";
+        let sounds = [
+            (
+                "Timer alarm",
+                "timer.sound_file",
+                cfg.timer.sound_file.as_str(),
+            ),
+            (
+                "Agent requests",
+                "agent.sound_file",
+                cfg.agent.sound_file.as_str(),
+            ),
+            (
+                "Terminal results",
+                "notifications.task_sound_file",
+                cfg.notifications.task_sound_file.as_str(),
+            ),
+        ];
+        let show_sounds = q == "sound" || q == "sounds" || q == "notification sounds";
+        let any_sound_controls =
+            show_sounds || (changed_only && sounds.iter().any(|(_, _, path)| !path.is_empty()));
+        let defaults: std::collections::HashMap<&str, (f32, Option<Action>)> =
+            settings_table(&Config::default())
+                .into_iter()
+                .flat_map(|s| s.rows)
+                .map(|r| (r.key(), (r.at(), r.set_action())))
+                .collect();
+        let differs = |row: &Row| {
+            defaults
+                .get(row.key())
+                .is_some_and(|(at, _)| (at - row.at()).abs() > 0.004)
+        };
         let show_backup = q.is_empty() || "backup export restore data shelf".contains(&q);
         let show_health = q.is_empty()
             || "general setup health terminal agents hooks pane packs diagnostics doctor"
@@ -1064,7 +1154,11 @@ impl Renderer {
         let show_welcome = q.is_empty() || "replay welcome tour onboarding first run".contains(&q);
         let show_packs = view.packs.is_some_and(|packs| {
             q.is_empty()
-                || "panes pane packs browse store".contains(&q)
+                || PackBrowser::TERMS.contains(&q)
+                || packs
+                    .installed
+                    .keys()
+                    .any(|name| name.to_lowercase().contains(&q))
                 || packs
                     .index
                     .as_ref()
@@ -1072,15 +1166,19 @@ impl Renderer {
         });
         if !q.is_empty() {
             for s in &mut sections {
-                if !s.name.to_lowercase().contains(&q) {
+                if changed_only || !s.name.to_lowercase().contains(&q) {
                     let keep: Vec<bool> = s
                         .rows
                         .iter()
                         .zip(&s.groups)
                         .map(|(r, g)| {
-                            g.to_lowercase().contains(&q)
-                                || r.label().to_lowercase().contains(&q)
-                                || help(r.key()).to_lowercase().contains(&q)
+                            if changed_only {
+                                differs(r)
+                            } else {
+                                g.to_lowercase().contains(&q)
+                                    || r.label().to_lowercase().contains(&q)
+                                    || help(r.key()).to_lowercase().contains(&q)
+                            }
                         })
                         .collect();
                     let mut k = keep.iter();
@@ -1101,13 +1199,6 @@ impl Renderer {
         // Keep a fixed utility group in the sidebar when there is room. Short settings
         // windows retain these actions in General so they remain reachable without overlap.
         let side_tools = side > 0.0 && h - nav_bottom >= 300.0;
-        // What each row holds by default, to offer a reset where it differs.
-        let defaults: std::collections::HashMap<&str, (f32, Option<Action>)> =
-            settings_table(&Config::default())
-                .into_iter()
-                .flat_map(|s| s.rows)
-                .map(|r| (r.key(), (r.at(), r.set_action())))
-                .collect();
         let mut tops: Vec<f32> = Vec::with_capacity(sections.len());
         // A narrow window with little width: the two buttons get a row of their own.
         let two_rows = side == 0.0 && cw < 380.0;
@@ -1151,8 +1242,85 @@ impl Renderer {
                 }
             }
             self.ca.set(1.0);
-            self.search_field(view.query, 0.0, y, cw);
+            let filter_width = if cw >= 360.0 { 126.0 } else { 0.0 };
+            self.search_field(view.query, 0.0, y, cw - filter_width);
+            if filter_width > 0.0 {
+                self.window_button(
+                    if changed_only {
+                        "All settings"
+                    } else {
+                        "Changed settings"
+                    },
+                    if changed_only {
+                        Action::ClearSearch
+                    } else {
+                        Action::SearchSettings("changed settings".into())
+                    },
+                    "settings-changed-filter",
+                    cw - filter_width,
+                    y,
+                    filter_width,
+                );
+            }
             y += 46.0;
+            for (label, key, path) in sounds {
+                if !show_sounds && !(changed_only && !path.is_empty()) {
+                    continue;
+                }
+                let name = if path.is_empty() {
+                    if key == "notifications.task_sound_file" {
+                        "Silent by default"
+                    } else {
+                        "Default"
+                    }
+                } else if path.eq_ignore_ascii_case("silent") {
+                    "Silent"
+                } else {
+                    std::path::Path::new(path)
+                        .file_name()
+                        .and_then(|x| x.to_str())
+                        .unwrap_or("Custom WAV")
+                };
+                self.text(
+                    label,
+                    &self.f.body,
+                    16.0,
+                    y,
+                    cw - 32.0,
+                    24.0,
+                    self.cc(fg, 1.0),
+                );
+                self.text(
+                    name,
+                    &self.f.small,
+                    16.0,
+                    y + 23.0,
+                    cw - 32.0,
+                    18.0,
+                    self.cc(fg, 0.7),
+                );
+                y += 44.0;
+                let width = (cw - 56.0) / 4.0;
+                for (i, (text, action)) in [
+                    ("Choose WAV", Action::PickNotificationSound(key)),
+                    ("Preview", Action::PreviewNotificationSound(key)),
+                    ("Silent", Action::Set(key, Val::S("silent"))),
+                    ("Reset", Action::Set(key, Val::S(""))),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    self.window_button(
+                        text,
+                        action,
+                        &format!("sound:{key}:{i}"),
+                        16.0 + i as f32 * (width + 8.0),
+                        y,
+                        width,
+                    );
+                }
+                y += 42.0;
+            }
             if view.unsaved {
                 self.window_button(
                     "Setting could not be saved · Retry",
@@ -1164,9 +1332,13 @@ impl Renderer {
                 );
                 y += 46.0;
             }
-            if sections.is_empty() {
+            if sections.is_empty() && !any_sound_controls {
                 self.text(
-                    "No setting matches",
+                    if changed_only {
+                        "No changed settings"
+                    } else {
+                        "No setting matches"
+                    },
                     &self.f.body,
                     0.0,
                     y + 10.0,
@@ -1208,11 +1380,6 @@ impl Renderer {
                 let name = sec.name;
                 let open = searching || self.more_open.borrow().contains(&name);
                 let rare = sec.rows.iter().filter(|r| is_rare(r.key())).count();
-                let differs = |r: &Row| {
-                    defaults
-                        .get(r.key())
-                        .is_some_and(|(at, _)| (at - r.at()).abs() > 0.004)
-                };
                 let changed = sec.rows.iter().any(|r| is_rare(r.key()) && differs(r));
                 let mut items: Vec<Item> = Vec::new();
                 if name == "General" && show_health {
@@ -1759,6 +1926,32 @@ impl Renderer {
     pub fn set_thumb(&self, id: u64, a: &crate::ui_state::ArtBitmap) {
         if let Some(b) = self.upload(a) {
             self.thumbs.borrow_mut().insert(id, b);
+        }
+    }
+
+    fn sync_shelf_preview(&self, m: &Model) {
+        let image = m
+            .shelf_preview_item()
+            .and_then(|(preview, _)| preview.image.as_ref())
+            .and_then(|result| result.as_ref().ok());
+        self.cache_shelf_image(image);
+    }
+
+    fn cache_shelf_image(
+        &self,
+        image: Option<&std::sync::Arc<crate::ui_state::ShelfPreviewImage>>,
+    ) {
+        let mut cache = self.shelf_preview_bitmap.borrow_mut();
+        match image {
+            Some(image)
+                if !cache
+                    .as_ref()
+                    .is_some_and(|(old, _)| std::sync::Arc::ptr_eq(old, image)) =>
+            {
+                *cache = Some((image.clone(), self.upload(&image.bitmap)));
+            }
+            None => *cache = None,
+            _ => {}
         }
     }
 

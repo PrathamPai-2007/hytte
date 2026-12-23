@@ -358,3 +358,33 @@ fn dragging_the_pill_shows_the_drag_scene_over_anything() {
     m.placing = false;
     assert_eq!(m.scene(true, false), Scene::ExpHome);
 }
+#[test]
+fn concurrent_countdowns_queue_in_deadline_order_without_replacing_focus() {
+    let mut model = Model::bare();
+    let now = Instant::now();
+    model.timer = Some(crate::timer::Timer::start(
+        crate::timer::TimerKind::Focus,
+        25,
+        0,
+    ));
+    model.countdowns = vec![
+        crate::timer::Countdown {
+            id: 1,
+            timer: crate::timer::Timer::start(crate::timer::TimerKind::Plain, 2, 0),
+        },
+        crate::timer::Countdown {
+            id: 2,
+            timer: crate::timer::Timer::start(crate::timer::TimerKind::Plain, 1, 0),
+        },
+    ];
+    assert!(model.finish_countdowns(120_000, now));
+    assert_eq!(model.countdown_alarm, Some(2));
+    assert_eq!(
+        model.timer.as_ref().unwrap().kind,
+        crate::timer::TimerKind::Focus
+    );
+    model.timer_done = None;
+    model.show_next_timer_alarm(now);
+    assert_eq!(model.countdown_alarm, Some(1));
+    assert!(model.pending_alarms.is_empty());
+}

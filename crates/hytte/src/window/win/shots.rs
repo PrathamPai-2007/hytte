@@ -54,6 +54,14 @@ impl Ui {
     ) -> usize {
         let n = crate::shelf::insert(&self.cfg.shelf, &mut self.model.shelf, staged);
         if n > 0 {
+            if self.model.shelf_preview.is_none()
+                && self.model.shelf_batch.is_none()
+                && self.model.shelf_collection_id.is_none()
+                && self.model.shelf_filter != crate::ui_state::ShelfFilter::All
+            {
+                self.model
+                    .choose_shelf_filter(crate::ui_state::ShelfFilter::All);
+            }
             self.save_shelf();
             self.model.peek(Panel::Shelf, now + Duration::from_secs(5));
             self.model.force_until = Some(now + Duration::from_secs(5));
@@ -80,7 +88,7 @@ impl Ui {
         self.arm_shots(hwnd);
         let secs = self.cfg.shelf.screenshot_secs;
         if let Some(item) = self.model.shelf.iter().find(|item| item.path == path) {
-            self.model.expiring_shots.insert(item.id);
+            self.model.expiring_shots.insert(item.id, now);
         }
         if secs > 0 {
             let mut chip = Chip::new(format!("Screenshot kept for {secs}s"), now);
@@ -91,7 +99,7 @@ impl Ui {
 
     pub(super) fn keep_screenshot(&mut self, hwnd: HWND, id: u64) {
         if let Some(item) = self.model.shelf.iter().find(|item| item.id == id) {
-            if self.model.expiring_shots.remove(&id) {
+            if self.model.expiring_shots.remove(&id).is_some() {
                 self.shots.retain(|(path, _)| path != &item.path);
                 self.arm_shots(hwnd);
                 let now = Instant::now();
@@ -119,7 +127,13 @@ impl Ui {
             let expired: Vec<_> = self
                 .shots
                 .iter()
-                .filter(|(_, at)| now.duration_since(*at) >= life)
+                .filter(|(path, at)| {
+                    now.duration_since(*at) >= life
+                        && !self
+                            .model
+                            .shelf_preview_item()
+                            .is_some_and(|(preview, item)| preview.editing() && &item.path == path)
+                })
                 .map(|(path, _)| path.clone())
                 .collect();
             for path in &expired {
@@ -136,6 +150,15 @@ impl Ui {
             }
             if !expired.is_empty() {
                 self.after_model_change(hwnd);
+            } else if self.anim.scene == Scene::ExpShelf
+                && self.model.shelf_preview_item().map_or_else(
+                    || self.model.selected_temporary_screenshot().is_some(),
+                    |(preview, item)| {
+                        !preview.editing() && self.model.temporary_screenshot(item.id).is_some()
+                    },
+                )
+            {
+                self.kick();
             }
         }
         self.arm_shots(hwnd);
@@ -199,8 +222,20 @@ impl Ui {
         };
         let owned = item.owned;
         self.model.shelf.remove(index);
+        if self
+            .model
+            .shelf_preview
+            .as_ref()
+            .is_some_and(|preview| preview.id == id)
+        {
+            self.model.shelf_preview = None;
+            self.kb_focus = None;
+        }
         if self.model.shelf_sel == Some(id) {
             self.model.shelf_sel = None;
+        }
+        if let Some(batch) = &mut self.model.shelf_batch {
+            batch.retain(|selected| *selected != id);
         }
         self.shots.retain(|(path, _)| path != &item.path);
         self.model.expiring_shots.remove(&id);
@@ -247,6 +282,106 @@ impl Ui {
         self.model.shelf.push(item.clone());
         self.shelf_undo.remove(index);
         self.save_shelf();
+    }
+
+    pub(super) fn open_shelf_preview(&mut self, id: u64) {
+        let Some(item) = self
+            .model
+            .shelf
+            .iter()
+            .find(|item| item.id == id && Model::can_preview_shelf(item))
+        else {
+            return;
+        };
+        let path = item.path.clone();
+        let request = Instant::now();
+        self.model.shelf_preview = Some(crate::ui_state::ShelfPreview {
+            id,
+            request,
+            image: None,
+            crop: None,
+            turns: 0,
+            exporting: false,
+            view: Default::default(),
+            redacting: false,
+            redactions: Vec::new(),
+        });
+        self.kb_focus = None;
+        let shared = self.shared.clone();
+        std::thread::spawn(move || {
+            let image = crate::convert::shelf_preview(&path).map(Arc::new);
+            push_event(&shared, UiEvent::ShelfPreviewReady(request, image));
+        });
+    }
+
+    pub(super) fn shelf_crop_mut(&mut self) -> Option<&mut crate::ui_state::ShelfCrop> {
+        let preview = self.model.shelf_preview.as_mut().filter(|p| !p.exporting)?;
+        preview.crop.as_mut()
+    }
+
+    pub(super) fn update_shelf_crop_drag(&mut self) -> bool {
+        let mouse = self.mouse_logical();
+        let Some(drag) = self.shelf_crop_mut().and_then(|crop| crop.drag.as_mut()) else {
+            return false;
+        };
+        if let Some(mouse) = mouse {
+            drag.update(mouse);
+            self.kick();
+        }
+        true
+    }
+
+    pub(super) fn export_shelf_crop(&mut self, copy: bool) {
+        let Some((preview, item)) = self.model.shelf_preview_item() else {
+            return;
+        };
+        if preview.exporting || preview.redacting {
+            return;
+        }
+        let Some(image) = preview
+            .image
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+        else {
+            return;
+        };
+        let region = match &preview.crop {
+            Some(crop) if crop.drag.is_none() => crop.pixels(image.dimensions),
+            None if preview.turns != 0 || !preview.redactions.is_empty() => {
+                Some(crate::convert::CropPixels::full(image.dimensions))
+            }
+            _ => None,
+        };
+        let Some(region) = region else {
+            return;
+        };
+        let (request, path) = (preview.request, item.path.clone());
+        let (turns, redactions) = (preview.turns, preview.redactions.clone());
+        let version = image.version;
+        if let Some(preview) = &mut self.model.shelf_preview {
+            preview.exporting = true;
+        }
+        let shared = self.shared.clone();
+        std::thread::spawn(move || {
+            let event = if copy {
+                UiEvent::ShelfCropCopied(
+                    request,
+                    crate::convert::edited_clipboard_bitmap(
+                        &path,
+                        region,
+                        turns,
+                        &redactions,
+                        version,
+                    ),
+                )
+            } else {
+                UiEvent::ShelfCropSaved(
+                    request,
+                    crate::convert::export_edited_image(&path, region, turns, &redactions, version),
+                )
+            };
+            push_event(&shared, event);
+        });
     }
 
     /// Ask a worker for thumbnails of visible shelf tiles we do not have yet.

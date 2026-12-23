@@ -24,6 +24,7 @@ pub struct Battery {
     pub mode: Mode,
     /// Windows' estimate of the minutes left on battery (None while plugged in or unknown).
     pub mins_left: Option<u32>,
+    pub mins_to_full: Option<u32>,
 }
 
 impl Battery {
@@ -51,6 +52,26 @@ impl Battery {
             (h, m) => format!("{h} h {m} min left"),
         })
     }
+
+    pub fn charge_time(&self) -> Option<String> {
+        if !self.plugged || self.pct >= 100 {
+            return None;
+        }
+        Some(match self.mins_to_full {
+            Some(m) if m >= 60 => format!("~{} h {} min to full", m / 60, m % 60),
+            Some(m) => format!("~{m} min to full"),
+            None => "Charge estimate unavailable".into(),
+        })
+    }
+}
+
+#[cfg(any(windows, test))]
+fn charge_minutes(capacity: u32, full: u32, rate: i32) -> Option<u32> {
+    if capacity == u32::MAX || full == u32::MAX || capacity >= full || rate <= 0 {
+        return None;
+    }
+    let minutes = (60 * u64::from(full - capacity)).div_ceil(rate as u64);
+    (minutes <= 24 * 60).then(|| minutes.div_ceil(5) as u32 * 5)
 }
 
 /// Wakes the worker; set once by `spawn_watcher`.
@@ -74,12 +95,14 @@ pub fn spawn_watcher(ui_tx: Sender<UiEvent>) {
         {
             imp::watch_power_mode();
             let mut last = None;
+            let mut perf = crate::perf::WorkerPerf::new("battery");
             loop {
                 let b = imp::read();
                 if last != Some(b) {
                     last = Some(b);
                     let _ = ui_tx.send(UiEvent::Power(b));
                 }
+                perf.wake();
                 // Only a safety net against a missed broadcast; changes arrive via `poke`.
                 if let Err(crossbeam_channel::RecvTimeoutError::Disconnected) =
                     rx.recv_timeout(std::time::Duration::from_secs(300))
@@ -252,12 +275,15 @@ mod imp {
             return None;
         }
         let plugged = st.ACLineStatus == 1;
-        let watts = rate_mw().map(|mw| mw as f32 / 1000.0);
+        let (rate, mins_to_full) =
+            battery_rate(plugged && st.BatteryLifePercent < 100).unwrap_or_default();
+        let watts = rate.map(|mw| mw as f32 / 1000.0);
         Some(Battery {
             pct: st.BatteryLifePercent,
             plugged,
             watts,
             mode: mode(plugged),
+            mins_to_full,
             // Seconds, u32::MAX when unknown; rounded to 5 min so it doesn't wake the UI every tick.
             mins_left: (!plugged && st.BatteryLifeTime != u32::MAX)
                 .then(|| (st.BatteryLifeTime / 60 + 2) / 5 * 5)
@@ -269,14 +295,14 @@ mod imp {
     /// it so the next read looks the device up again (battery swapped, driver reloaded).
     static BATTERY_PATH: std::sync::Mutex<Option<Vec<u16>>> = std::sync::Mutex::new(None);
 
-    /// Signed charge rate in mW from the first battery device.
-    fn rate_mw() -> Option<i32> {
+    /// Signed charge rate and optional time-to-full estimate from the first battery device.
+    fn battery_rate(estimate: bool) -> Option<(Option<i32>, Option<u32>)> {
         let mut cached = BATTERY_PATH.lock().unwrap_or_else(|e| e.into_inner());
         if cached.is_none() {
             *cached = battery_path();
         }
-        match query_rate(cached.as_ref()?) {
-            Some(rate) => rate,
+        match query_rate(cached.as_ref()?, estimate) {
+            Some(rate) => Some(rate),
             None => {
                 *cached = None;
                 None
@@ -322,8 +348,8 @@ mod imp {
     }
 
     /// IOCTL_BATTERY_QUERY_STATUS on an already-located battery device.
-    /// Outer None: the device could not be queried. Inner None: the driver reports no rate.
-    fn query_rate(path: &[u16]) -> Option<Option<i32>> {
+    /// Outer None means the device could not be queried.
+    fn query_rate(path: &[u16], estimate: bool) -> Option<(Option<i32>, Option<u32>)> {
         unsafe {
             let h = CreateFileW(
                 PCWSTR(path.as_ptr()),
@@ -368,7 +394,32 @@ mod imp {
                     None,
                 )
                 .ok()?;
-                Some((s.Rate as u32 != BATTERY_UNKNOWN_RATE).then_some(s.Rate))
+                let rate = (s.Rate as u32 != BATTERY_UNKNOWN_RATE).then_some(s.Rate);
+                let mut time = None;
+                if estimate && s.PowerState & BATTERY_CHARGING != 0 && rate.is_some_and(|r| r > 0) {
+                    let query = BATTERY_QUERY_INFORMATION {
+                        BatteryTag: tag,
+                        InformationLevel: BatteryInformation,
+                        AtRate: 0,
+                    };
+                    let mut info = BATTERY_INFORMATION::default();
+                    if DeviceIoControl(
+                        h,
+                        IOCTL_BATTERY_QUERY_INFORMATION,
+                        Some((&raw const query).cast()),
+                        std::mem::size_of_val(&query) as u32,
+                        Some((&raw mut info).cast()),
+                        std::mem::size_of_val(&info) as u32,
+                        Some(&mut n),
+                        None,
+                    )
+                    .is_ok()
+                        && n as usize >= std::mem::size_of_val(&info)
+                    {
+                        time = charge_minutes(s.Capacity, info.FullChargedCapacity, s.Rate);
+                    }
+                }
+                Some((rate, time))
             })();
             let _ = CloseHandle(h);
             out
@@ -394,6 +445,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn charging_estimate_requires_known_capacity_and_positive_rate() {
+        assert_eq!(charge_minutes(30_000, 50_000, 20_000), Some(60));
+        assert_eq!(charge_minutes(49_999, 50_000, 20_000), Some(5));
+        assert_eq!(charge_minutes(u32::MAX, 50_000, 20_000), None);
+        assert_eq!(charge_minutes(30_000, 50_000, -100), None);
+        assert_eq!(charge_minutes(30_000, 50_000, 1), None);
+    }
+
+    #[test]
     fn read_is_safe_on_any_machine() {
         // Desktop: None. Laptop: a sane percentage.
         let b = read();
@@ -409,6 +469,7 @@ mod tests {
             watts,
             mode: Mode::Balanced,
             mins_left: None,
+            mins_to_full: None,
         };
         assert_eq!(b(78, true, Some(24.46)).status(), "78%  ·  charging 24.5 W");
         assert_eq!(b(40, false, Some(-8.2)).status(), "40%  ·  using 8.2 W");

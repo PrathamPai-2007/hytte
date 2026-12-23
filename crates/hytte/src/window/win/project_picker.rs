@@ -24,7 +24,7 @@ pub(super) fn pick_folder_with_title(
     pick_path(owner, title, true)
 }
 
-pub(super) fn pick_path(
+pub(crate) fn pick_path(
     owner: HWND,
     title: PCWSTR,
     folder: bool,

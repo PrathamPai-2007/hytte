@@ -36,6 +36,17 @@ pub fn replay_welcome() {
     win::replay_welcome();
 }
 
+#[cfg(windows)]
+pub fn pick_sound_file(
+    owner: windows::Win32::Foundation::HWND,
+) -> windows::core::Result<Option<std::path::PathBuf>> {
+    win::project_picker::pick_path(
+        owner,
+        windows::core::w!("Choose a WAV notification sound"),
+        false,
+    )
+}
+
 /// Ends the daemon the way the tray's Quit does. Safe from any thread.
 pub fn quit() {
     #[cfg(windows)]

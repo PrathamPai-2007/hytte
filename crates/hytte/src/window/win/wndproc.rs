@@ -61,6 +61,12 @@ pub(super) unsafe extern "system" fn wndproc(
             {
                 return LRESULT(0);
             }
+            if with_ui(|ui| {
+                ui.set_mouse_client(lparam);
+                ui.update_shelf_crop_drag()
+            }) == Some(true) {
+                return LRESULT(0);
+            }
             let scrubbing = with_ui(|ui| {
                 ui.scrub.is_some() && {
                     ui.set_mouse_client(lparam);
@@ -87,19 +93,43 @@ pub(super) unsafe extern "system" fn wndproc(
                 unsafe {
                     let _ = ReleaseCapture();
                 }
-                let it = ui.model.shelf.iter().find(|i| i.id == id)?;
-                Some((id, it.path.clone()))
+                let selection = ui.model.shelf_batch.as_ref().filter(|ids| ids.contains(&id));
+                let (ids, paths): (Vec<_>, Vec<_>) = ui.model.shelf.iter()
+                    .filter(|item| selection.map_or(item.id == id, |ids| ids.contains(&item.id)))
+                    .map(|item| (item.id, item.path.clone()))
+                    .unzip();
+                (!paths.is_empty()).then_some((ids, paths))
             })
             .flatten();
-            if let Some((id, path)) = start {
+            if let Some((ids, paths)) = start {
                 // DoDragDrop pumps messages: run it outside the UI borrow so frames keep flowing.
-                let effect = shelf_drag(&path);
+                let effect = shelf_drag(&paths);
                 with_ui(|ui| {
-                    if effect != DROPEFFECT_NONE && ui.cfg.shelf.remove_after_drag {
-                        crate::shelf::remove_keep_file(&mut ui.model.shelf, id);
-                        ui.save_shelf();
+                    if effect != DROPEFFECT_NONE {
+                        let before = ui.model.shelf.len();
+                        if ui.cfg.shelf.remove_after_drag {
+                            for id in ids {
+                                crate::shelf::remove_keep_file(&mut ui.model.shelf, id);
+                            }
+                        }
+                        ui.model.shelf.retain(|i| i.path.exists());
+                        if ui.model.shelf.len() != before {
+                            let shelf = &ui.model.shelf;
+                            let exists = |id| shelf.iter().any(|item| item.id == id);
+                            ui.model.shelf_sel = ui.model.shelf_sel.filter(|id| exists(*id));
+                            if ui.model.shelf_preview.as_ref().is_some_and(|preview| !exists(preview.id)) {
+                                ui.model.shelf_preview = None;
+                                ui.kb_focus = None;
+                            }
+                            if let Some(batch) = &mut ui.model.shelf_batch {
+                                batch.retain(|id| exists(*id));
+                            }
+                            ui.model.expiring_shots.retain(|id, _| exists(*id));
+                            ui.shots.retain(|(path, _)| shelf.iter().any(|item| &item.path == path));
+                            ui.arm_shots(hwnd);
+                            ui.save_shelf();
+                        }
                     }
-                    ui.model.shelf.retain(|i| i.path.exists());
                     ui.after_model_change(hwnd);
                 });
                 return LRESULT(0);
@@ -187,9 +217,17 @@ pub(super) unsafe extern "system" fn wndproc(
         }
         WM_SETCURSOR => {
             if (lparam.0 & 0xFFFF) as u32 == HTCLIENT {
-                let hand = with_ui(|ui| ui.over_hit).unwrap_or(false);
+                let cursor = with_ui(|ui| {
+                    if ui.hit_at().is_some_and(|hit| hit.action == Action::ShelfCropArea) {
+                        IDC_CROSS
+                    } else if ui.over_hit {
+                        IDC_HAND
+                    } else {
+                        IDC_ARROW
+                    }
+                }).unwrap_or(IDC_ARROW);
                 unsafe {
-                    if let Ok(c) = LoadCursorW(None, if hand { IDC_HAND } else { IDC_ARROW }) {
+                    if let Ok(c) = LoadCursorW(None, cursor) {
                         SetCursor(Some(c));
                     }
                 }
@@ -222,8 +260,17 @@ pub(super) unsafe extern "system" fn wndproc(
                     ui.press_at = Some(Instant::now());
                 }
                 ui.kick();
+                let bounds = ui.hit_at().and_then(|hit| Some((hit.crop_image?, hit.rect)));
+                if let (Some((image, visible)), Some(mouse)) = (bounds, ui.mouse_logical()) {
+                    if let Some(crop) = ui.shelf_crop_mut() {
+                        crop.drag = Some(crate::ui_state::CropDrag::new(image, visible, mouse));
+                        unsafe { SetCapture(hwnd); }
+                        return;
+                    }
+                }
                 ui.drag = match ui.hit_at().map(|h| h.action.clone()) {
                     Some(Action::ShelfTile(id)) => ui.mouse.map(|p| (id, p)),
+                    Some(Action::BatchSelect(id)) if ui.model.shelf_batch.as_ref().is_some_and(|ids| ids.contains(&id)) => ui.mouse.map(|p| (id, p)),
                     _ => None,
                 };
                 ui.scrub = ui
@@ -254,6 +301,9 @@ pub(super) unsafe extern "system" fn wndproc(
                     ui.cancel_brightness_preview();
                 }
                 ui.scrub = None;
+                if ui.shelf_crop_mut().and_then(|crop| crop.drag.take()).is_some() {
+                    ui.kick();
+                }
                 ui.pressed = false;
                 ui.pressed_action = None;
                 ui.place_end(false);
@@ -273,6 +323,18 @@ pub(super) unsafe extern "system" fn wndproc(
                 ui.set_mouse_client(lparam);
                 ui.pressed = false;
                 ui.kick();
+                if ui.update_shelf_crop_drag() {
+                    if let Some(crop) = ui.shelf_crop_mut() {
+                        if let Some(selection) = crop.drag.take().map(|drag| drag.selection()) {
+                            let (l, t, r, b) = selection;
+                            if l < r && t < b {
+                                crop.selection = Some(selection);
+                            }
+                        }
+                    }
+                    unsafe { let _ = ReleaseCapture(); }
+                    return;
+                }
                 // A press that never became a drag is a click.
                 ui.drag = None;
                 unsafe {
@@ -406,6 +468,8 @@ pub(super) unsafe extern "system" fn wndproc(
                 with_ui(|ui| ui.toggle_note(hwnd));
             } else if wparam.0 as i32 == SEARCH_HOTKEY_ID {
                 with_ui(|ui| ui.toggle_search(hwnd));
+            } else if wparam.0 as i32 == CAPTURE_HOTKEY_ID {
+                with_ui(|ui| ui.open_capture(hwnd));
             } else {
                 with_ui(|ui| ui.toggle_keyboard(hwnd));
             }
@@ -438,10 +502,15 @@ pub(super) unsafe extern "system" fn wndproc(
                 with_ui(|ui| ui.model.clear_clips());
             }
             if wparam.0 as u32 == PBT_APMRESUMEAUTOMATIC {
+                with_ui(|ui| ui.after_model_change(hwnd));
                 // The foreground may have changed fullscreen state while asleep.
                 post(WM_FG);
             }
             return LRESULT(1);
+        }
+        WM_TIMECHANGE => {
+            with_ui(|ui| ui.after_model_change(hwnd));
+            return LRESULT(0);
         }
         WM_DISPLAYCHANGE | WM_DPICHANGED => {
             with_ui(|ui| {

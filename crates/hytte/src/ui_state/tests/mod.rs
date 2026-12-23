@@ -86,6 +86,7 @@ pub(super) fn battery(plugged: bool) -> crate::power::Battery {
         watts: None,
         mode: crate::power::Mode::Balanced,
         mins_left: None,
+        mins_to_full: None,
     }
 }
 

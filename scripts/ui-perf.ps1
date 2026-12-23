@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory = $true)][string]$Before,
     [Parameter(Mandatory = $true)][string]$After,
     [ValidateRange(1, 10)][int]$Runs = 3,
-    [ValidateRange(10, 120)][int]$SampleSeconds = 15
+    [ValidateRange(10, 120)][int]$SampleSeconds = 15,
+    [switch]$ComparePacing
 )
 
 $ErrorActionPreference = "Stop"
@@ -15,6 +16,7 @@ $saved = @{
     HYTTE_INSTANCE = $env:HYTTE_INSTANCE
     HYTTE_HOLD = $env:HYTTE_HOLD
     HYTTE_PERF = $env:HYTTE_PERF
+    HYTTE_PERF_LEGACY_PACING = $env:HYTTE_PERF_LEGACY_PACING
 }
 
 function Measure-Pill([string]$Exe, [string]$Build, [int]$Run, [bool]$Open) {
@@ -24,6 +26,7 @@ function Measure-Pill([string]$Exe, [string]$Build, [int]$Run, [bool]$Open) {
     $env:HYTTE_INSTANCE = $suffix.Substring(0, 16)
     $env:HYTTE_HOLD = if ($Open) { "1" } else { $null }
     $env:HYTTE_PERF = "1"
+    $env:HYTTE_PERF_LEGACY_PACING = if ($ComparePacing -and $Build -eq "before") { "1" } else { $null }
     $data = Join-Path $profile "Hytte"
     New-Item -ItemType Directory -Path $data | Out-Null
     @'

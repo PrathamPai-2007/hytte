@@ -2,14 +2,20 @@
 
 use super::*;
 
+mod calc;
+mod currency;
+mod units;
+pub(crate) use currency::{Conversion, CurrencyError, CurrencyLookup, CurrencyQuery};
+
 pub(crate) const PAGE: usize = 4;
 const LIST_TOP: f32 = 87.0;
 const ROW_HEIGHT: f32 = 39.0;
-const FILTERS: [(&str, &str, f32); 7] = [
+const FILTERS: [(&str, &str, f32); 8] = [
     ("", "All", 34.0),
     ("actions", "Actions", 53.0),
     ("projects", "Projects", 57.0),
     ("notes", "Notes", 45.0),
+    ("todos", "To-do", 45.0),
     ("shelf", "Shelf", 45.0),
     ("inbox", "Inbox", 46.0),
     ("settings", "Settings", 57.0),
@@ -41,11 +47,73 @@ pub(crate) struct ResultRow {
     pub action: Action,
 }
 
-fn category(action: &Action) -> (&'static str, &'static str) {
+pub(crate) fn currency_query(model: &Model) -> Option<CurrencyQuery> {
+    let (filter, input) = split_filter(model.search_edit.text());
+    if model.search_reminder_target.is_some()
+        || !(filter.is_empty() || filter.eq_ignore_ascii_case("actions"))
+        || units::convert(input).is_some()
+    {
+        return None;
+    }
+    CurrencyQuery::parse(input)?.ok()
+}
+
+fn currency_result(model: &Model, query: Result<CurrencyQuery, CurrencyError>) -> ResultRow {
+    let status = |label: String, detail| ResultRow {
+        label,
+        action: Action::SearchStatus(detail),
+    };
+    let error = match &query {
+        Ok(query) => match model.currency_lookup.result(query) {
+            Some(Ok((answer, source))) => {
+                return ResultRow {
+                    label: format!("= {answer}"),
+                    action: Action::SearchCurrency(
+                        answer.clone(),
+                        format!("Copy result · {source}"),
+                    ),
+                };
+            }
+            Some(Err(error)) => error,
+            None => return status("Fetching exchange rate…".into(), "Frankfurter"),
+        },
+        Err(error) => error,
+    };
+    match error {
+        CurrencyError::InvalidCode(code) => status(
+            format!("Invalid currency code · {code}"),
+            "Use a currency code such as USD, EUR or INR",
+        ),
+        CurrencyError::Connection => status(
+            "Connection unavailable".into(),
+            "Check your internet connection",
+        ),
+        CurrencyError::Timeout => status(
+            "Exchange rate request timed out".into(),
+            "Check your internet connection",
+        ),
+        CurrencyError::Unavailable => status(
+            "Exchange rate unavailable".into(),
+            "Frankfurter could not provide a rate for this pair",
+        ),
+    }
+}
+
+fn category(action: &Action) -> (&'static str, &str) {
     match action {
         Action::Projects(_) => ("projects", "Project · Open"),
         Action::ProjectCreate => ("projects", "Project · Choose folder"),
         Action::CopyText(_) => ("notes", "Kept note · Copy text"),
+        Action::SearchTodo(_) => ("todos", "To-do · Show in list"),
+        Action::SearchCapture(..) => ("actions", "Quick capture · Save"),
+        Action::SearchSchedule(..) => ("actions", "To-do reminder · Save"),
+        Action::CountdownStart(Some(_)) => ("actions", "Start a named countdown"),
+        Action::SearchCalculation(Some(_)) => ("actions", "Copy result"),
+        Action::SearchCalculation(None) => ("actions", "Check the query"),
+        Action::SearchExample(input) => ("actions", input),
+        Action::SearchCurrency(_, detail) => ("actions", detail),
+        Action::SearchStatus(detail) => ("actions", detail),
+        Action::OpenTimer => ("actions", "Countdown, focus, and stopwatch"),
         Action::SearchShelf(_) => ("shelf", "Shelf item · Show in Shelf"),
         Action::SearchInbox(_) | Action::OpenInbox(_) => ("inbox", "Inbox · Open"),
         Action::InboxLiveTask(..) | Action::CopyInboxError(_) => ("inbox", "Error · Copy text"),
@@ -72,6 +140,69 @@ pub(crate) fn shortcut(action: &Action) -> Option<crate::ui_state::Shortcut> {
         Action::SearchFocusPreset(name) => Some(Shortcut::Focus(name.clone())),
         _ => None,
     }
+}
+
+pub(crate) fn secondary(model: &Model, action: &Action) -> Option<(&'static str, Action)> {
+    match action {
+        Action::SearchShelf(id) => {
+            let item = model.shelf.iter().find(|item| item.id == *id)?;
+            Some(("Open", Action::OpenPath(item.path.clone())))
+        }
+        Action::SearchTodo(id) => {
+            let item = model.jot.get(*id)?;
+            Some(("Copy text", Action::CopyText(item.text.clone())))
+        }
+        _ => None,
+    }
+}
+
+fn highlight_ranges(title: &str, query: &str) -> Vec<DWRITE_TEXT_RANGE> {
+    let mut folded = String::new();
+    let mut offsets = Vec::new();
+    let mut utf16 = 0;
+    for ch in title.chars() {
+        let begin = folded.len();
+        folded.extend(ch.to_lowercase());
+        let end = utf16 + ch.len_utf16() as u32;
+        offsets.push((begin, folded.len(), utf16, end));
+        utf16 = end;
+    }
+    let mut spans = Vec::new();
+    for word in query
+        .split_whitespace()
+        .filter(|word| word.chars().any(char::is_alphanumeric))
+    {
+        for (start, value) in folded.match_indices(&word.to_lowercase()) {
+            let end = start + value.len();
+            let first = offsets.partition_point(|&(_, hi, _, _)| hi <= start);
+            let last = offsets.partition_point(|&(lo, _, _, _)| lo < end) - 1;
+            spans.push((offsets[first].2, offsets[last].3));
+        }
+    }
+    spans.sort_unstable();
+    let mut ranges: Vec<DWRITE_TEXT_RANGE> = Vec::new();
+    for (start, end) in spans {
+        if let Some(last) = ranges
+            .last_mut()
+            .filter(|last| last.startPosition + last.length >= start)
+        {
+            last.length = last.length.max(end - last.startPosition);
+        } else {
+            ranges.push(DWRITE_TEXT_RANGE {
+                startPosition: start,
+                length: end - start,
+            });
+        }
+    }
+    ranges
+}
+
+#[cfg(test)]
+#[test]
+fn matching_highlights_use_utf16_positions() {
+    let ranges = highlight_ranges("📁 Café Cafe", "CAFÉ afe +");
+    let spans: Vec<_> = ranges.iter().map(|r| (r.startPosition, r.length)).collect();
+    assert_eq!(spans, [(3, 4), (9, 3)]);
 }
 
 fn one_typo(query: &str, word: &str) -> bool {
@@ -136,12 +267,173 @@ fn focus_minutes(query: &str) -> Option<u32> {
     (1..=180).contains(&n).then_some(n)
 }
 
+fn split_word(input: &str) -> Option<(&str, &str)> {
+    let input = input.trim_start();
+    (!input.is_empty()).then(|| input.split_once(char::is_whitespace).unwrap_or((input, "")))
+}
+
 pub(crate) fn results(m: &Model) -> Vec<ResultRow> {
     let (filter, raw) = split_filter(m.search_edit.text());
     let input = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     let query = input.to_lowercase();
     let words: Vec<_> = query.split_whitespace().collect();
     let actions_allowed = filter.is_empty() || filter.eq_ignore_ascii_case("actions");
+    if actions_allowed {
+        if m.search_reminder_target.is_none()
+            && m.panes.timer
+            && m.countdowns.len() < 6
+            && query.starts_with("timer ")
+        {
+            if let Some((duration, label)) = input[6..].split_once(' ') {
+                let minutes = duration
+                    .strip_suffix(['m', 'M'])
+                    .unwrap_or(duration)
+                    .parse::<u32>()
+                    .ok();
+                if let Some(minutes) = minutes.filter(|minutes| (1..=180).contains(minutes)) {
+                    let label: String = label.chars().take(40).collect();
+                    return vec![ResultRow {
+                        label: format!("Start {minutes} min · {label}"),
+                        action: Action::CountdownStart(Some((minutes, label))),
+                    }];
+                }
+            }
+        }
+        use crate::jot::{Kind, ReminderTime, Repeat};
+        let reminder_prefix = ["remind in", "remind at", "remind daily", "remind weekly"]
+            .iter()
+            .any(|prefix| {
+                query
+                    .strip_prefix(prefix)
+                    .is_some_and(|tail| tail.is_empty() || tail.starts_with(' '))
+            });
+        let now = crate::timer::now_ms();
+        let capture = if query.starts_with("note:") {
+            Some((Kind::Note, raw.trim_start()[5..].trim(), None))
+        } else if query.starts_with("todo:") {
+            Some((Kind::Todo, raw.trim_start()[5..].trim(), None))
+        } else if reminder_prefix {
+            let rest = raw.trim_start()[6..].trim_start();
+            split_word(rest).and_then(|(mode, body)| {
+                let (first, remainder) = split_word(body)?;
+                let (time, text) = if mode.eq_ignore_ascii_case("in") {
+                    (ReminderTime::relative(first)?, remainder)
+                } else {
+                    let repeat = match mode.to_ascii_lowercase().as_str() {
+                        "at" => None,
+                        "daily" => Some(Repeat::Daily),
+                        "weekly" => Some(Repeat::Weekly),
+                        _ => return None,
+                    };
+                    let (date, remainder) = if repeat.is_some() {
+                        if !first.eq_ignore_ascii_case("at") {
+                            return None;
+                        }
+                        split_word(remainder)?
+                    } else {
+                        (first, remainder)
+                    };
+                    let (clock, text) = split_word(remainder)?;
+                    let time = ReminderTime::local(date, clock)?;
+                    (
+                        repeat.map_or(time, |repeat| {
+                            ReminderTime::RepeatingAt(time.deadline(now), repeat)
+                        }),
+                        text,
+                    )
+                };
+                (time.deadline(now) > now).then_some((Kind::Todo, text.trim(), Some(time)))
+            })
+        } else {
+            None
+        };
+        if let Some((kind, text, reminder)) = capture {
+            if let Some(id) = m.search_reminder_target {
+                return match (reminder, m.jot.get(id)) {
+                    (Some(time), Some(item)) => vec![ResultRow {
+                        label: format!("{} · {}", time.preview(now), item.text),
+                        action: Action::SearchSchedule(id, time),
+                    }],
+                    _ => vec![ResultRow {
+                        label: "Enter a future reminder time for this to-do".into(),
+                        action: Action::SearchCalculation(None),
+                    }],
+                };
+            }
+            if text.is_empty() {
+                return Vec::new();
+            }
+            let label = match (kind, reminder) {
+                (_, Some(time)) => format!("{} · {text}", time.preview(now)),
+                (Kind::Note, None) => format!("Save note · {text}"),
+                (Kind::Todo, None) => format!("Add to-do · {text}"),
+            };
+            return vec![ResultRow {
+                label,
+                action: Action::SearchCapture(kind, text.to_owned(), reminder),
+            }];
+        }
+        if reminder_prefix {
+            return vec![ResultRow {
+                label: if query.starts_with("remind in ") {
+                    "Enter a delay such as 30m, 2h or 1d, then the task".into()
+                } else if ["remind at", "remind daily", "remind weekly"]
+                    .iter()
+                    .any(|prefix| query.starts_with(prefix))
+                {
+                    "Use a future date and time: YYYY-MM-DD HH:MM, then the task".into()
+                } else {
+                    "Use remind in, remind at, remind daily at or remind weekly at".into()
+                },
+                action: Action::SearchCalculation(None),
+            }];
+        }
+    }
+    if m.search_reminder_target.is_some() {
+        return vec![ResultRow {
+            label: "Use remind in, remind at, remind daily at or remind weekly at".into(),
+            action: Action::SearchCalculation(None),
+        }];
+    }
+    if query.is_empty() && filter.is_empty() {
+        let mut suggestions = vec![
+            ("Calculator", Action::SearchExample("1280 * 0.75")),
+            ("Convert units", Action::SearchExample("5 mi to km")),
+            ("Convert currency", Action::SearchExample("20 USD to EUR")),
+            ("Open Timer", Action::OpenTimer),
+            ("Save a note", Action::SearchExample("note: ")),
+            ("Add a reminder", Action::SearchExample("remind in 30m ")),
+        ];
+        if m.panes.inbox {
+            suggestions.push(("Open Inbox", Action::OpenInbox(false)));
+        }
+        return suggestions
+            .into_iter()
+            .map(|(label, action)| ResultRow {
+                label: label.into(),
+                action,
+            })
+            .collect();
+    }
+    let calculation = actions_allowed
+        .then(|| calc::detect(&input).or_else(|| units::convert(&input)))
+        .flatten();
+    if let Some(result) = calculation {
+        let (label, value) = match result {
+            Ok(value) => (format!("= {value}"), Some(value)),
+            Err(error) => (error.to_owned(), None),
+        };
+        return vec![ResultRow {
+            label,
+            action: Action::SearchCalculation(value),
+        }];
+    }
+    if let Some(query) = actions_allowed
+        .then(|| CurrencyQuery::parse(&input))
+        .flatten()
+    {
+        return vec![currency_result(m, query)];
+    }
     if let Some(rest) = query
         .strip_prefix("save focus ")
         .filter(|_| actions_allowed)
@@ -206,28 +498,13 @@ pub(crate) fn results(m: &Model) -> Vec<ResultRow> {
                         _ => None,
                     })
             });
-            let quick = match action {
-                Action::OpenTimer => Some(0),
-                Action::OpenInbox(false) => Some(1),
-                Action::SetupHealth => Some(2),
-                Action::SearchSettings(ref name) if name.is_empty() => Some(3),
-                _ => None,
-            };
-            if let Some(index) = order.or_else(|| {
-                if filter.is_empty() {
-                    quick.map(|index| index + m.project_store.shortcuts.len() + recent.len())
-                } else {
-                    Some(usize::MAX)
-                }
-            }) {
-                rows.push((
-                    index,
-                    ResultRow {
-                        label: label.into(),
-                        action,
-                    },
-                ));
-            }
+            rows.push((
+                order.unwrap_or(usize::MAX),
+                ResultRow {
+                    label: label.into(),
+                    action,
+                },
+            ));
             return;
         }
         let title = label.to_lowercase();
@@ -392,6 +669,16 @@ pub(crate) fn results(m: &Model) -> Vec<ResultRow> {
                 );
             }
         }
+        if m.panes.todo {
+            for item in m.jot.todos() {
+                let label: String = item.text.chars().take(90).collect();
+                push(
+                    &format!("To-do · {label}"),
+                    &item.text.to_lowercase(),
+                    Action::SearchTodo(item.id),
+                );
+            }
+        }
         if m.panes.shelf {
             for file in &m.shelf {
                 push(
@@ -430,26 +717,15 @@ pub(crate) fn results(m: &Model) -> Vec<ResultRow> {
         .tasks
         .iter()
         .filter(|task| task.is_agent() && task.needs_input() && m.visible(task));
-    let waiting_first = waiting
-        .clone()
-        .filter(|_| query.is_empty() && actions_allowed)
-        .map(|task| ResultRow {
-            label: format!("Waiting · {}", task.label),
-            action: Action::SearchAgent(task.id.clone(), task.started),
-        });
-    if !query.is_empty() {
-        for task in waiting {
-            push(
-                &format!("Waiting · {}", task.label),
-                "agent awaiting input approval",
-                Action::SearchAgent(task.id.clone(), task.started),
-            );
-        }
+    for task in waiting {
+        push(
+            &format!("Waiting · {}", task.label),
+            "agent awaiting input approval",
+            Action::SearchAgent(task.id.clone(), task.started),
+        );
     }
     rows.sort_by_key(|(score, _)| *score);
-    waiting_first
-        .chain(rows.into_iter().map(|(_, row)| row))
-        .collect()
+    rows.into_iter().map(|(_, row)| row).collect()
 }
 
 impl Renderer {
@@ -462,13 +738,23 @@ impl Renderer {
             0.0,
         );
         self.button("Back", 16.0, 17.0, 49.0, 24.0, self.fg(), Action::Back);
-        let (filter, _) = split_filter(fr.model.search_edit.text());
+        let (filter, raw) = split_filter(fr.model.search_edit.text());
         let mut x = 16.0;
-        for (key, label, width) in FILTERS {
+        for (index, (key, label, width)) in FILTERS.into_iter().enumerate() {
             let active = key.eq_ignore_ascii_case(filter);
-            if active {
-                self.fill_rr(x, 53.0, width, 24.0, 8.0, self.cc(self.accent.get(), 0.20));
-            }
+            let selected = self.tw(
+                tween::key("search-filter", index as u32),
+                active as u8 as f32,
+                motion::QUICK,
+            );
+            self.fill_rr(
+                x,
+                53.0,
+                width,
+                24.0,
+                8.0,
+                self.cc(self.accent.get(), 0.20 * selected),
+            );
             self.button(
                 label,
                 x,
@@ -482,7 +768,11 @@ impl Renderer {
         }
         let rows = results(fr.model);
         if rows.is_empty() {
-            let message = if filter.is_empty() {
+            let message = if raw.eq_ignore_ascii_case("note:") {
+                "Type a note, then press Enter to save it."
+            } else if raw.eq_ignore_ascii_case("todo:") {
+                "Type a to-do, then press Enter to add it."
+            } else if filter.is_empty() {
                 "No matches. Try a shorter search."
             } else {
                 "No matches here. Try All or a shorter search."
@@ -501,9 +791,19 @@ impl Renderer {
         let first = selected / PAGE * PAGE;
         let total = rows.len();
         let bottom = list_bottom(total);
+        let selected_secondary = rows
+            .get(selected)
+            .and_then(|row| secondary(fr.model, &row.action))
+            .map(|(label, _)| label);
+        let show_pins = !filter.is_empty() || !raw.is_empty();
+        let selected_pin = show_pins
+            && rows
+                .get(selected)
+                .is_some_and(|row| shortcut(&row.action).is_some());
         for (i, row) in rows.into_iter().skip(first).take(PAGE).enumerate() {
             let y = LIST_TOP + i as f32 * ROW_HEIGHT;
-            let pin = shortcut(&row.action);
+            let pin = show_pins.then(|| shortcut(&row.action)).flatten();
+            let extra = secondary(fr.model, &row.action);
             let (kind, detail) = category(&row.action);
             let display_title = match kind {
                 "projects" | "notes" | "shelf" | "settings" if row.label.contains(" · ") => row
@@ -513,7 +813,13 @@ impl Renderer {
                 "inbox" => row.label.strip_prefix("Inbox · ").unwrap_or(&row.label),
                 _ => &row.label,
             };
-            let width = w - if pin.is_some() { 102.0 } else { 32.0 };
+            let width = w - if extra.is_some() {
+                116.0
+            } else if pin.is_some() {
+                102.0
+            } else {
+                32.0
+            };
             let hover = self.hit(
                 16.0,
                 y,
@@ -522,6 +828,16 @@ impl Renderer {
                 Action::SearchResult(Box::new(row.action.clone())),
             );
             let active = selected == first + i;
+            let selection = self.tw(
+                tween::key("search-row-selected", i),
+                active as u8 as f32,
+                motion::QUICK,
+            );
+            let hover = self.tw(
+                tween::key("search-row-hover", i),
+                hover as u8 as f32,
+                motion::QUICK,
+            );
             self.fill_rr(
                 16.0,
                 y,
@@ -529,19 +845,11 @@ impl Renderer {
                 35.0,
                 8.0,
                 self.cc(
-                    if active { self.accent.get() } else { self.fg() },
-                    if active || hover { 0.19 } else { 0.05 },
+                    mix3(self.fg(), self.accent.get(), selection),
+                    0.05 + 0.14 * selection.max(hover),
                 ),
             );
-            self.text(
-                display_title,
-                &self.f.small_l,
-                25.0,
-                y + 1.0,
-                width - 18.0,
-                18.0,
-                self.cc(self.fg(), 1.0),
-            );
+            self.search_title(display_title, raw, y + 1.0, width - 18.0);
             self.text(
                 detail,
                 &self.f.small_l,
@@ -567,6 +875,17 @@ impl Renderer {
                     Action::SearchPin(key),
                 );
             }
+            if let Some((label, action)) = extra {
+                self.button(
+                    label,
+                    w - 94.0,
+                    y + 4.0,
+                    78.0,
+                    26.0,
+                    self.fg(),
+                    Action::SearchSecondary(Box::new(action)),
+                );
+            }
         }
         if first > 0 {
             self.button(
@@ -590,7 +909,16 @@ impl Renderer {
                 Action::SearchPage(1),
             );
         }
-        let footer = if total > PAGE {
+        let footer = if ["note:", "todo:"]
+            .iter()
+            .any(|p| raw.eq_ignore_ascii_case(p))
+        {
+            "Esc Back".into()
+        } else if let Some(label) = selected_secondary {
+            format!("Enter Select   ·   Ctrl+Enter {label}   ·   Esc Back")
+        } else if selected_pin {
+            "Enter Select   ·   Ctrl+P Pin or unpin   ·   Esc Back".into()
+        } else if total > PAGE {
             format!("{}–{} of {total}", first + 1, (first + PAGE).min(total))
         } else if total == 0 {
             "Try 25m focus, mute mic, or last error".into()
@@ -607,6 +935,37 @@ impl Renderer {
             self.cc(self.fg(), 0.65),
         );
     }
+
+    fn search_title(&self, title: &str, query: &str, y: f32, width: f32) {
+        let fg = self.cc(self.fg(), 1.0);
+        let ranges = if query.is_empty() {
+            Vec::new()
+        } else {
+            highlight_ranges(title, query)
+        };
+        if ranges.is_empty() {
+            self.text(title, &self.f.small_l, 25.0, y, width, 18.0, fg);
+            return;
+        }
+        let wide: Vec<_> = title.encode_utf16().collect();
+        unsafe {
+            if let Ok(layout) = self
+                .dw
+                .CreateTextLayout(&wide, &self.f.small_l, width, 18.0)
+            {
+                for range in ranges {
+                    let _ = layout.SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, range);
+                    let _ = layout.SetUnderline(true, range);
+                }
+                self.rt.DrawTextLayout(
+                    v(25.0, y),
+                    &layout,
+                    self.solid(fg),
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                );
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -614,11 +973,158 @@ mod tests {
     use super::*;
 
     #[test]
+    fn currency_results_and_errors_stay_in_search() {
+        let mut model = Model::default();
+        let now = std::time::Instant::now();
+        model.search_edit = crate::textedit::TextEdit::with_text("1 usd to inr", 96);
+        assert_eq!(results(&model)[0].label, "Fetching exchange rate…");
+        model.currency_lookup.update(currency_query(&model), now);
+        assert!(model.currency_lookup.start(now).is_none());
+        let due = now + std::time::Duration::from_millis(300);
+        let (generation, _) = model.currency_lookup.start(due).unwrap();
+        model.search_edit = crate::textedit::TextEdit::with_text("2 usd to inr", 96);
+        model.currency_lookup.update(currency_query(&model), due);
+        model
+            .currency_lookup
+            .finish(generation, Ok(("92.39 INR".into(), "Frankfurter".into())));
+        assert_eq!(results(&model)[0].label, "Fetching exchange rate…");
+        let now = due + std::time::Duration::from_millis(300);
+        let (generation, _) = model.currency_lookup.start(now).unwrap();
+        model
+            .currency_lookup
+            .finish(generation, Ok(("184.78 INR".into(), "Frankfurter".into())));
+        assert_eq!(results(&model)[0].label, "= 184.78 INR");
+        assert!(matches!(
+            results(&model)[0].action,
+            Action::SearchCurrency(..)
+        ));
+        model.end_typing();
+        assert_eq!(results(&model)[0].label, "Fetching exchange rate…");
+        model.currency_lookup.update(currency_query(&model), now);
+        let (generation, _) = model
+            .currency_lookup
+            .start(now + std::time::Duration::from_millis(300))
+            .unwrap();
+        model
+            .currency_lookup
+            .finish(generation, Err(CurrencyError::Connection));
+        assert_eq!(results(&model)[0].label, "Connection unavailable");
+
+        model.search_edit = crate::textedit::TextEdit::with_text("1 USD to IN2", 96);
+        assert_eq!(results(&model)[0].label, "Invalid currency code · IN2");
+        assert!(currency_query(&model).is_none());
+        for text in ["1 km to m", "notes: 1 usd to inr", "1+1"] {
+            model.search_edit = crate::textedit::TextEdit::with_text(text, 96);
+            assert!(currency_query(&model).is_none());
+        }
+    }
+
+    #[test]
+    fn empty_search_suggests_everyday_tools() {
+        let mut model = Model::default();
+        let rows = results(&model);
+        assert_eq!(rows[0].action, Action::SearchExample("1280 * 0.75"));
+        assert!(rows.iter().all(|row| category(&row.action).0 != "projects"));
+        model.search_edit = crate::textedit::TextEdit::with_text("projects:", 96);
+        assert!(results(&model)
+            .iter()
+            .any(|row| row.action == Action::Projects(None)));
+    }
+
+    #[test]
+    fn calculator_units_and_todos_use_search_results() {
+        let mut model = Model::default();
+        for (query, answer) in [
+            ("= 3 * 4", "12"),
+            ("3*4", "12"),
+            ("(10 − 2) × 4 ÷ 2", "16"),
+            ("calc 3 + 4", "7"),
+            ("1 km to m", "1000 m"),
+        ] {
+            model.search_edit = crate::textedit::TextEdit::with_text(query, 96);
+            assert_eq!(
+                results(&model)[0].action,
+                Action::SearchCalculation(Some(answer.into()))
+            );
+        }
+        for query in ["2026-12-22", "reports/2026", "12", "1.13.0"] {
+            model.search_edit = crate::textedit::TextEdit::with_text(query, 96);
+            assert!(!results(&model)
+                .iter()
+                .any(|row| matches!(row.action, Action::SearchCalculation(_))));
+        }
+        model.jot.add(
+            crate::jot::Kind::Todo,
+            "Review travel plans",
+            false,
+            crate::timer::now_ms(),
+        );
+        model.search_edit = crate::textedit::TextEdit::with_text("todos: travel", 96);
+        assert!(results(&model).is_empty());
+        model.panes.todo = true;
+        assert!(matches!(results(&model)[0].action, Action::SearchTodo(_)));
+        model.search_edit = crate::textedit::TextEdit::with_text("remind in 2h Call Alex", 96);
+        assert_eq!(
+            results(&model)[0].action,
+            Action::SearchCapture(
+                crate::jot::Kind::Todo,
+                "Call Alex".into(),
+                Some(crate::jot::ReminderTime::InMinutes(120))
+            )
+        );
+        model.search_edit = crate::textedit::TextEdit::with_text("remind in ø Call Alex", 96);
+        assert_eq!(results(&model)[0].action, Action::SearchCalculation(None));
+        model.search_edit =
+            crate::textedit::TextEdit::with_text("remind at 2096-02-29 13:45 Check  calendar", 96);
+        let rows = results(&model);
+        assert!(rows[0].label.starts_with("2096-02-29 at "));
+        assert!(matches!(&rows[0].action,
+            Action::SearchCapture(crate::jot::Kind::Todo, label, Some(crate::jot::ReminderTime::At(_)))
+                if label == "Check  calendar"
+        ));
+        model.search_reminder_target = Some(model.jot.items[0].id);
+        model.search_edit =
+            crate::textedit::TextEdit::with_text("remind weekly at 2096-02-29 13:45", 96);
+        assert!(matches!(
+            results(&model)[0].action,
+            Action::SearchSchedule(
+                _,
+                crate::jot::ReminderTime::RepeatingAt(_, crate::jot::Repeat::Weekly)
+            )
+        ));
+    }
+
+    #[test]
     fn typed_focus_query_has_one_bounded_duration() {
         assert_eq!(focus_minutes("25m focus"), Some(25));
         assert_eq!(focus_minutes("0m focus"), None);
         assert_eq!(focus_minutes("500m focus"), None);
         assert_eq!(focus_minutes("25m focus now"), None);
+    }
+
+    #[test]
+    fn capture_and_named_timer_preserve_user_labels() {
+        let mut model = Model::default();
+        model.search_edit = crate::textedit::TextEdit::with_text("note:", 96);
+        assert!(results(&model).is_empty());
+        model.search_edit = crate::textedit::TextEdit::with_text("note: Review  Q4", 96);
+        assert_eq!(
+            results(&model)[0].action,
+            Action::SearchCapture(crate::jot::Kind::Note, "Review  Q4".into(), None)
+        );
+
+        model.panes.timer = true;
+        model.search_edit = crate::textedit::TextEdit::with_text("timer 8m Green tea", 96);
+        assert_eq!(
+            results(&model)[0].action,
+            Action::CountdownStart(Some((8, "Green tea".into())))
+        );
+        for query in ["timer 0m Tea", "timer 8mm Tea", "timer 181m Tea"] {
+            model.search_edit = crate::textedit::TextEdit::with_text(query, 96);
+            assert!(!results(&model)
+                .iter()
+                .any(|row| matches!(row.action, Action::CountdownStart(_))));
+        }
     }
 
     #[test]

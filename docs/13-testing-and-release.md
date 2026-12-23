@@ -71,7 +71,7 @@ Anything needing a real desktop beyond the smoke test above: drawing, hover timi
 
 1. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`
 2. A manual pass over every scene, on a high-DPI monitor if you have one (the snapshot test is a quick first look).
-3. `cargo build --release -p hytte`, then `./scripts/smoke.ps1` ([above](#the-smoke-test-and-the-perf-gate)): the built exe starts, answers, and idles within budget. It replaces the old hand idle check ([section 12](12-performance.md#measuring) says how to measure by hand).
+3. Run `cargo build --release -p hytte` and `./scripts/smoke.ps1 -Out target/smoke.json`. Keep the result with the candidate and record any intermittent failures alongside reruns. See the [smoke test](#the-smoke-test-and-the-perf-gate) and [performance measurements](12-performance.md#measuring).
 4. `./scripts/pack-index.ps1 -Check` if you touched `examples/panes` ([section 18](18-agent-control-and-registry.md#publishing-a-pack)).
 5. `scripts/release.ps1 <version>` (below): bumps the version everywhere, runs step 1 and a release build, commits and tags. The tag must match: the release job refuses a tag whose exe reports another version, since the in-app updater would refuse that download too.
 
@@ -98,6 +98,8 @@ git push origin main v1.4.0        # starts the release workflow
 ```
 
 `release.ps1` refuses unless the tree is clean, you're on `main`, `main` equals `origin/main` and the tag doesn't exist. `-SkipChecks` skips local checks (CI repeats them); `-Push` pushes for you. `scripts/version.ps1` has `check [tag]`, `set <version>` (the winget and Scoop hashes become zeros until the release job fills them) and `hash <zip>`.
+
+Keep the README, [changelog](16-whats-new.md), and [manual](../manual/README.md) with the source changes. Run `npm run verify` in the separate landing-page checkout before deploying it. Deploy updated feature copy once the corresponding GitHub release is live, then check that the site's x64 and ARM64 download buttons resolve to its assets and that the What's New link opens the matching changelog section.
 
 Releases before the single-exe version were renumbered `v0.1.0`–`v0.4.0`; `v1.0.0` is the first merged `hytte.exe`.
 

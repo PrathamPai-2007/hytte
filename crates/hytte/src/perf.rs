@@ -28,6 +28,72 @@ struct Series {
 
 const BATCH: usize = 240;
 
+/// Opt-in worker wake counts and thread CPU, independent of the render logs.
+pub struct WorkerPerf {
+    name: &'static str,
+    sample: Option<(std::time::Instant, u64, u64)>,
+}
+
+impl WorkerPerf {
+    pub fn new(name: &'static str) -> Self {
+        let sample = (std::env::var_os("HYTTE_WORKER_PERF").as_deref()
+            == Some(std::ffi::OsStr::new("1")))
+        .then(|| (std::time::Instant::now(), thread_cpu(), 0));
+        Self { name, sample }
+    }
+
+    pub fn wake(&mut self) {
+        let Some((start, cpu, wakes)) = &mut self.sample else {
+            return;
+        };
+        *wakes += 1;
+        let elapsed = start.elapsed();
+        if elapsed.as_secs() >= 15 {
+            let current_cpu = thread_cpu();
+            crate::logging::line(&format!(
+                "worker_perf {} interval_ms={} wakes={} cpu_us={}",
+                self.name,
+                elapsed.as_millis(),
+                wakes,
+                current_cpu.saturating_sub(*cpu) / 10
+            ));
+            *start = std::time::Instant::now();
+            *cpu = current_cpu;
+            *wakes = 0;
+        }
+    }
+}
+
+fn thread_cpu() -> u64 {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::FILETIME;
+        use windows::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
+        let (mut created, mut exited, mut kernel, mut user) = (
+            FILETIME::default(),
+            FILETIME::default(),
+            FILETIME::default(),
+            FILETIME::default(),
+        );
+        let ticks =
+            |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+        if unsafe {
+            GetThreadTimes(
+                GetCurrentThread(),
+                &mut created,
+                &mut exited,
+                &mut kernel,
+                &mut user,
+            )
+        }
+        .is_ok()
+        {
+            return ticks(kernel) + ticks(user);
+        }
+    }
+    0
+}
+
 impl Perf {
     pub fn new() -> Self {
         let on = std::env::var_os("HYTTE_PERF").is_some_and(|v| v != "0");

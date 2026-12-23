@@ -57,7 +57,13 @@ fn panes_follow_the_users_order_and_moves_are_clamped() {
     m.panes.order = "weather,notes,home".into();
     assert_eq!(
         m.panels(),
-        vec![Panel::Weather, Panel::Notes, Panel::Home, Panel::Todo]
+        vec![
+            Panel::Weather,
+            Panel::Notes,
+            Panel::Home,
+            Panel::Todo,
+            Panel::Timer
+        ]
     );
 }
 
@@ -72,13 +78,16 @@ fn every_pane_but_the_quick_controls_can_be_switched_off() {
     };
     assert_eq!(
         m.panels(),
-        vec![Panel::Home],
-        "nothing left: quick controls"
+        vec![Panel::Home, Panel::Timer],
+        "the enabled Timer pane is available before starting a countdown"
     );
     assert_eq!(m.panel(), Panel::Home);
+    m.selected = Some(Panel::Timer);
+    assert_eq!(m.scene(true, false), Scene::ExpTimer);
     m.panes.timer = false;
     m.panes.tasks = false;
     assert_eq!(m.panels(), vec![Panel::Home]);
+    assert_eq!(m.panel(), Panel::Home);
 }
 
 #[test]
@@ -217,6 +226,8 @@ fn shelf_row_scrolls_within_its_items() {
         name: "x".into(),
         is_dir: false,
         owned: false,
+        pinned: false,
+        collection: None,
     };
     let mut m = Model {
         shelf: (1..=8).map(item).collect(),
@@ -229,7 +240,7 @@ fn shelf_row_scrolls_within_its_items() {
     assert_eq!(m.shelf_page().1[0].id, 3);
     // Items removed from the end: the row slides back instead of showing a gap.
     m.shelf.truncate(6);
-    assert_eq!(m.shelf_page(), (1, &m.shelf[1..6]));
+    assert_eq!(m.shelf_page(), (1, m.shelf[1..6].iter().collect()));
     m.shelf.truncate(3);
     assert_eq!(m.shelf_page().0, 0);
     m.scroll_shelf(-5);
@@ -292,6 +303,7 @@ fn noisy_fast_swipe_pages_once() {
 #[test]
 fn notes_todo_and_weather_follow_home_and_can_be_switched_off() {
     let mut m = Model::bare();
+    m.panes.timer = false;
     // Notes and To-do are off until you switch them on.
     assert_eq!(m.panels(), vec![Panel::Home]);
     (m.panes.notes, m.panes.todo) = (true, true);
@@ -419,8 +431,8 @@ fn temporary_notes_set_the_next_deadline() {
 
 #[test]
 fn panels_and_selection() {
-    // (a running timer adds its own pane)
     let mut m = no_extra_panes();
+    m.panes.timer = false;
     assert_eq!(m.panels(), vec![Panel::Home]);
     assert!(!m.tabs()); // empty optional panes stay out of the strip
     m.ports = vec![PortInfo {
@@ -434,6 +446,8 @@ fn panels_and_selection() {
         name: "a".into(),
         is_dir: false,
         owned: false,
+        pinned: false,
+        collection: None,
     }];
     // Shelf and music to the left of home, dev work and the battery to its right; a
     // listening port puts the Tasks pane up even without a task.
@@ -443,6 +457,7 @@ fn panels_and_selection() {
         watts: None,
         mode: crate::power::Mode::Balanced,
         mins_left: None,
+        mins_to_full: None,
     });
     assert_eq!(
         m.panels(),
@@ -468,10 +483,11 @@ fn wheel_steps_and_wraps() {
         pid: 9,
         exe: "node.exe".into(),
     }];
-    assert_eq!(m.panels(), vec![Panel::Home, Panel::Tasks]);
+    assert_eq!(m.panels(), vec![Panel::Home, Panel::Tasks, Panel::Timer]);
     assert_eq!(m.step_panel(1), Panel::Tasks);
+    assert_eq!(m.step_panel(1), Panel::Timer);
     assert_eq!(m.step_panel(1), Panel::Home, "wraps forward");
-    assert_eq!(m.step_panel(-1), Panel::Tasks, "wraps backward");
+    assert_eq!(m.step_panel(-1), Panel::Timer, "wraps backward");
 }
 
 #[test]
@@ -493,6 +509,8 @@ fn drop_breaks_through_fullscreen_suppression() {
         name: "a".into(),
         is_dir: false,
         owned: false,
+        pinned: false,
+        collection: None,
     }];
     m.force_until = Some(t0 + Duration::from_secs(4));
     m.peek(Panel::Shelf, t0 + Duration::from_secs(4));
@@ -512,6 +530,8 @@ fn shelf_item(id: u64) -> crate::shelf::ShelfItem {
         path: format!(r"C:\x\f{id}.txt").into(),
         is_dir: false,
         owned: false,
+        pinned: false,
+        collection: None,
     }
 }
 

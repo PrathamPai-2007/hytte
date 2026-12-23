@@ -4,7 +4,7 @@
 
 <img src="../docs/img/home.png" alt="The Home pane" width="300">
 
-The Home pane has four compact quick controls: **Mic**, **Awake**, **Timer** and **Search**. Volume and brightness sit below, with **Inbox** and **Settings** along the bottom. Inbox opens when there is activity to review. Use [Search](12-search.md) to find a project by name or choose **Open projects**. Search returns to the pane you opened it from.
+The Home pane has three compact quick controls: **Mic**, **Awake** and **Search**. Volume and brightness sit below, with **Inbox** and **Settings** along the bottom. Inbox opens when there is activity to review. Use [Search](12-search.md) to find a project by name or choose **Open projects**. Search returns to the pane you opened it from.
 
 | Control | Does |
 |---|---|
@@ -26,15 +26,23 @@ The Music pane controls whatever is playing, as long as the player reports itsel
 
 <img src="../docs/img/timer.png" alt="The Timer pane" width="300">
 
-1. Home → **Timer**, or right-click the pill.
-2. Pick the minutes. Scrolling works here too.
-3. Choose **Start timer** for a plain countdown, or **Start focus** for focus sessions with breaks.
+1. Select **Timer** in pane navigation, choose **Open timer** in Search, or right-click the pill.
+2. Open **Countdown** for one or more timers, or **Focus** for a focus session with breaks.
+3. Pick the minutes and choose **Start timer** or **Start focus**. You can also scroll to adjust the minutes.
 
-While the pill is closed, the timer burns down as a thin fuse along it (a focus session shows a quieter line, see [Focus mode](#focus-mode)). Click the ring to pause. A timer survives a restart.
+While the pill is closed, the nearest timer appears as a thin progress line. Amber indicates a paused timer or low time remaining. The last minute of a running timer appears in red. Use **Pause** or **Resume** in the Timer pane. A timer survives a restart.
 
 When it ends, an alarm rings for up to two minutes. Choose **Stop alarm** or **+5 min**. After a focus session, Hytte offers your break: 5 minutes, with a 15-minute long break every second round. You can change these in [Settings](07-settings.md).
 
 To save a named focus preset, set the minutes in Timer and choose **Save as preset**. Enter a name and choose **Save preset**. Find it later by name in Search, where you can also pin it.
+
+## Stopwatch
+
+Open **Stopwatch** from the Timer pane. Start or pause elapsed time, record laps, and choose **Copy** to copy the elapsed time and all laps. You can switch panes while it runs. The stopwatch resets when Hytte exits.
+
+## Multiple countdowns
+
+Open **Countdown** to run up to six countdowns alongside a focus session. Set the minutes and choose **Start timer**. Each countdown has its own pause, extend and stop controls. Running and paused countdowns are saved across restarts. If several finish together, dismiss each alarm to see the next one.
 
 ## Lyrics and the sleep timer
 
@@ -60,7 +68,7 @@ During a session:
 
 - **Windows Do Not Disturb is on**, and goes back to how it was when the session ends. If Hytte closes unexpectedly, it is put back the next time Hytte starts. Hytte uses a Windows setting Microsoft doesn't document, so a Windows update could stop this working. Hytte then still does the next two things. Turn it off with **Do Not Disturb during focus** in [Settings](07-settings.md).
 - **Hytte keeps quiet too.** Finished downloads, finished tasks, agent reply cards and CPU warnings wait. When the session ends, one line tells you what you missed ("While you focused: 2 downloads, 1 task failed"). Things that need you still come through: an agent asking permission, the timer itself, and your next meeting.
-- **The pill shows a thin pale line** instead of the bright fuse. It turns amber in the last minute.
+- **The pill shows a progress line** for the nearest timer, including the focus session.
 
 ## Notes
 

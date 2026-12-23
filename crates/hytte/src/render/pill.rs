@@ -397,12 +397,12 @@ impl Renderer {
         let cy = bh / 2.0;
         match kind {
             Bubble::Timer => {
-                let Some(t) = fr.model.timer.as_ref() else {
+                let wall = crate::timer::now_ms();
+                let Some(t) = fr.model.glance_timer(wall) else {
                     return;
                 };
-                let wall = crate::timer::now_ms();
                 let left = t.remaining_ms(wall);
-                let col = if left < 60_000 { RED } else { BLUE };
+                let col = super::timer::status_color(t, wall);
                 self.ca.set(a);
                 let clock = if left >= 3_600_000 {
                     format!("{}:{:02}h", left / 3_600_000, (left / 60_000) % 60)
@@ -437,9 +437,8 @@ impl Renderer {
         }
         if let Some(t) = fr
             .model
-            .timer
-            .as_ref()
-            // Collapsed only: expanded, the timer pane and the Timer tile show it.
+            .glance_timer(crate::timer::now_ms())
+            // The expanded Timer pane shows the individual countdowns.
             .filter(|_| {
                 matches!(
                     an.scene,
@@ -448,7 +447,7 @@ impl Renderer {
             })
         {
             let m = fr.model;
-            let centre = an.scene == Scene::Idle && m.ports.is_empty() && m.shelf.is_empty();
+            let centre = an.scene == Scene::Idle && m.idle_badges() == 0;
             self.timer_filament(t, w, h, centre, if m.mic_muted { LOCK_W } else { 0.0 });
         }
         let m = fr.model;

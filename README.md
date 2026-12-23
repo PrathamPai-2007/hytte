@@ -15,12 +15,13 @@ It keeps keyboard focus in your current app until you choose to type in the pill
   <img src="docs/img/inbox.png" alt="Inbox with activity filters and Clear all" width="420">
 </p>
 
-## New in v1.12.2
+## Highlights for v1.13.0
 
-- **Find and run things faster.** Filter Search by category, recover from small typos, and pin frequent actions. Waiting agents and recent projects appear when you open Search. Start with the examples in the [Search manual](manual/12-search.md).
-- **Try Hytte on first run.** Preview a sample build result, try the Shelf, or start a timer. Opt in to **Win + Alt + H** to open Search from any app. Use **Setup health** to check terminal hooks, agent connections, and pane packs.
-- **Keep and export files with fewer steps.** Drop supported images straight from Edge or Chrome, keep individual screenshots, and open the destination folder after a batch export.
-- **Everyday fixes.** Open Projects through Search, save a focus preset from Timer, and find waiting requests at the top of Inbox. Hytte also cleans up old executables after a successful update.
+- **Search and capture.** Press **Win + Shift + Q** to calculate or convert units inline. Convert currencies using rates fetched online, or save a note, to-do or scheduled reminder.
+- **A dedicated Timer pane.** Run multiple countdowns alongside Focus, and record laps in Stopwatch.
+- **Organize files and edit screenshots.** Pin Shelf items and group them into collections. Zoom, rotate, crop and redact screenshots before copying or saving.
+- **Install and remove pane packs from Settings.** Install from the included offline catalog and archive older local panes.
+- **Catch up in Inbox.** Pin completed activity, expand repeat groups, or snooze items for 15 minutes.
 
 ## What it does
 
@@ -75,14 +76,14 @@ hytte card --title "Deploy" --progress 40 --id deploy   # a live card you can up
 hytte doctor                      # check your setup and how to fix it
 ```
 
-Point at the pill to open it. Drop a file on it to park it. Right-click it for a timer.
+Point at the pill to open it. Drop a file on it to park it, or open the **Timer** pane for countdowns, Focus and Stopwatch.
 
 ## Learn more
 
 - **[Hytte home page](https://hytte-windows.vercel.app)**
 - **[The manual](manual/README.md)**: every feature, setting and fix, in plain language.
 - **[Developer docs](docs/README.md)**: how Hytte works inside, and how to change it.
-- **[What's new in v1.12.2](docs/16-whats-new.md#1122)**
+- **[What's new in v1.13.0](docs/16-whats-new.md#1130)**
 - **[Issues](https://github.com/PrathamPai-2007/hytte/issues)**: something wrong or missing?
 
 ## License

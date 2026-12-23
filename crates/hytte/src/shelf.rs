@@ -15,6 +15,10 @@ pub struct ShelfItem {
     /// Lives in our own shelf folder (so removing the item deletes the copy).
     #[serde(default)]
     pub owned: bool,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub collection: Option<String>,
 }
 
 fn store_dir() -> PathBuf {
@@ -253,6 +257,8 @@ fn stage_at(
             path,
             name,
             owned,
+            pinned: false,
+            collection: None,
         });
     }
     if let Some(text) = text.filter(|t| out.len() < room && !t.trim().is_empty()) {
@@ -285,6 +291,8 @@ fn stage_at(
                 name,
                 is_dir: false,
                 owned: true,
+                pinned: false,
+                collection: None,
             });
         }
     }
@@ -334,6 +342,8 @@ pub fn stage_dib(dib: &[u8]) -> Option<ShelfItem> {
         name,
         is_dir: false,
         owned: true,
+        pinned: false,
+        collection: None,
     })
 }
 
@@ -413,6 +423,8 @@ pub(crate) fn stage_browser_image(bytes: &[u8], name: &str) -> Result<ShelfItem,
         path,
         is_dir: false,
         owned: true,
+        pinned: false,
+        collection: None,
     })
 }
 
@@ -434,6 +446,8 @@ pub fn stage_qr(img: image::GrayImage) -> Result<ShelfItem, String> {
         name,
         is_dir: false,
         owned: true,
+        pinned: false,
+        collection: None,
     })
 }
 
@@ -636,6 +650,8 @@ mod tests {
             name: "kept.txt".into(),
             is_dir: false,
             owned: true,
+            pinned: false,
+            collection: None,
         };
         // A list that fails to parse: nothing is deleted, nothing is loaded.
         std::fs::write(&list, "{ not json").unwrap();

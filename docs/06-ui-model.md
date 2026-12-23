@@ -90,7 +90,7 @@ Private helpers are `pub(super)`, visible across these files and nowhere else.
 |---|---|
 | **Shelf** | `[panes] shelf` and the shelf holds an item, or the clipboard history has clips |
 | **Media** | `[panes] media` and a media session exists |
-| **Home** | always (the quick controls: mic, sound, keep-awake, timer tiles, volume bar; no switch) |
+| **Home** | always (quick controls for mic, sound, keep-awake, volume and brightness, plus entry points for Search, Projects and Inbox) |
 | **Notes**, **To-do**, **Weather** | their switch (`notes` and `todo` default off) |
 | **Ask** | `[ai] enabled` and `[panes] ask` |
 | **Tasks** | `[panes] tasks` and a visible terminal task or a listening server (servers show as **SERVERS**) |

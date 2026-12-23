@@ -15,7 +15,16 @@ fn inbox_uses_one_order_and_ignores_old_task_instances() {
     m.apply_task(st("build", TaskEvent::Failed, now), now);
     m.task_outcome("build", now);
     m.download_outcome("image", std::path::Path::new("image.png"), now);
-    assert_eq!(m.inbox_headers(0, m.inbox_page().1), (true, true));
+    let today = crate::timer::local_day(crate::timer::now_ms());
+    let headings: Vec<_> = m
+        .inbox_page_rows(0, m.inbox_page().1, today)
+        .map(|(heading, _)| heading)
+        .collect();
+    assert_eq!(headings, [Some("Needs you"), Some("Today"), None]);
+    assert_eq!(
+        m.inbox_page_rows(2, 1, today).next().unwrap().0,
+        Some("Today")
+    );
     let rows: Vec<_> = m.inbox_rows().collect();
     assert_eq!(rows[0].task.unwrap().id, "agent");
     assert_eq!(rows[1].outcome.unwrap().text, "image");
@@ -28,7 +37,10 @@ fn inbox_uses_one_order_and_ignores_old_task_instances() {
     assert!(m.inbox_rows().last().unwrap().task.is_none());
     m.inbox.filter = InboxFilter::Downloads;
     assert_eq!(m.inbox_count(), 1);
-    assert_eq!(m.inbox_headers(0, 1), (false, false));
+    assert_eq!(
+        m.inbox_page_rows(0, 1, 0).next().unwrap().0,
+        Some("Earlier")
+    );
 }
 
 #[test]

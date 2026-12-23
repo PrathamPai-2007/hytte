@@ -151,6 +151,7 @@ mod imp {
         let mut sub_id = String::new();
         let mut art_key = String::new();
         let mut last: Option<Option<MediaInfo>> = None;
+        let mut perf = crate::perf::WorkerPerf::new("media");
         loop {
             match mgr.GetCurrentSession() {
                 Ok(s) => {
@@ -187,6 +188,7 @@ mod imp {
                     }
                 }
             }
+            perf.wake();
             // Block until a WinRT event pokes us; coalesce bursts.
             let _ = wake.recv_timeout(Duration::from_secs(30));
             std::thread::sleep(Duration::from_millis(60));

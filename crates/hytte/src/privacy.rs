@@ -73,8 +73,10 @@ fn watch_loop(ui_tx: Sender<UiEvent>) {
         }
     }
     let mut last = None;
+    let mut perf = crate::perf::WorkerPerf::new("privacy");
     push_state(&ui_tx, &mut last);
     loop {
+        perf.wake();
         if events.is_empty() {
             // ponytail: ConsentStore missing -> slow fallback poll, upgrade if ever seen in the wild
             std::thread::sleep(std::time::Duration::from_secs(10));

@@ -338,7 +338,11 @@ impl IDropTarget_Impl for Target_Impl {
         let targets = std::mem::take(&mut *self.shared.drop_targets.lock().unwrap());
         if let Some((mut job, kind)) = payload {
             job.op = drop_action(targets, kind, pt);
-            if job.op.is_some() {
+            if job.op == Some(crate::transforms::Conv::SaveNote) {
+                if let Some(text) = job.text {
+                    push_event(&self.shared, UiEvent::DropNote(text));
+                }
+            } else if job.op.is_some() {
                 let _ = self.shared.drop_tx.send(job);
             } else {
                 push_event(&self.shared, UiEvent::ShelfAdd(job));
@@ -385,23 +389,40 @@ impl IDropSource_Impl for Source_Impl {
     }
 }
 
-/// Start an OLE drag of one file and return the effect the target applied.
-pub(super) fn shelf_drag(path: &std::path::Path) -> DROPEFFECT {
-    use windows::core::{Interface, HSTRING};
-    use windows::Win32::UI::Shell::{BHID_DataObject, IShellItem, SHCreateItemFromParsingName};
+/// Drag a Shell data object containing all selected paths.
+pub(super) fn shelf_drag(paths: &[std::path::PathBuf]) -> DROPEFFECT {
+    use windows::core::HSTRING;
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{
+        BHID_DataObject, SHCreateShellItemArrayFromIDLists, SHParseDisplayName,
+    };
+    if paths.is_empty() {
+        return DROPEFFECT_NONE;
+    }
     unsafe {
-        let Ok(item) =
-            SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(path.as_os_str()), None)
-        else {
-            return DROPEFFECT_NONE;
-        };
-        let Ok(data) = item.BindToHandler::<_, IDataObject>(None, &BHID_DataObject) else {
+        let mut pidls = Vec::with_capacity(paths.len());
+        let array = (|| {
+            for path in paths {
+                let mut pidl = std::ptr::null_mut();
+                SHParseDisplayName(&HSTRING::from(path.as_os_str()), None, &mut pidl, 0, None)
+                    .ok()?;
+                pidls.push(pidl.cast_const());
+            }
+            SHCreateShellItemArrayFromIDLists(&pidls).ok()
+        })();
+        for pidl in pidls {
+            CoTaskMemFree(Some(pidl.cast()));
+        }
+        let Some(data) = array.and_then(|items| {
+            items
+                .BindToHandler::<_, IDataObject>(None, &BHID_DataObject)
+                .ok()
+        }) else {
             return DROPEFFECT_NONE;
         };
         let src: IDropSource = Source.into();
         let mut effect = DROPEFFECT_NONE;
         let _ = DoDragDrop(&data, &src, DROPEFFECT_COPY | DROPEFFECT_MOVE, &mut effect);
-        let _ = Interface::as_raw(&data);
         effect
     }
 }

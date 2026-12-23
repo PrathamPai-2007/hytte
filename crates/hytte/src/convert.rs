@@ -35,6 +35,60 @@ fn open(path: &Path) -> Result<DynamicImage, String> {
     image::open(path).map_err(|e| format!("Can't read image: {e}"))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImageVersion {
+    len: u64,
+    modified: std::time::SystemTime,
+}
+
+fn image_version(path: &Path) -> Result<ImageVersion, String> {
+    let meta = std::fs::metadata(path).map_err(|err| format!("Can't access image: {err}"))?;
+    Ok(ImageVersion {
+        len: meta.len(),
+        modified: meta
+            .modified()
+            .map_err(|err| format!("Can't read image timestamp: {err}"))?,
+    })
+}
+
+fn open_preview_source(path: &Path, version: ImageVersion) -> Result<DynamicImage, String> {
+    let changed = || "Image changed. Reopen the preview before exporting.".to_owned();
+    if image_version(path)? != version {
+        return Err(changed());
+    }
+    let image = open(path)?;
+    if image_version(path)? != version {
+        return Err(changed());
+    }
+    Ok(image)
+}
+
+pub fn shelf_preview(path: &Path) -> Result<crate::ui_state::ShelfPreviewImage, String> {
+    let version = image_version(path)?;
+    let image = open_preview_source(path, version)?;
+    let dimensions = (image.width(), image.height());
+    let mut preview = if dimensions.0 > 1044 || dimensions.1 > 588 {
+        image.thumbnail(1044, 588).into_rgba8()
+    } else {
+        image.into_rgba8()
+    };
+    let (w, h) = preview.dimensions();
+    for pixel in preview.pixels_mut() {
+        let [r, g, b, a] = pixel.0;
+        let premul = |value: u8| ((u16::from(value) * u16::from(a) + 127) / 255) as u8;
+        pixel.0 = [premul(b), premul(g), premul(r), a];
+    }
+    Ok(crate::ui_state::ShelfPreviewImage {
+        bitmap: crate::ui_state::ArtBitmap {
+            w,
+            h,
+            bgra: preview.into_raw(),
+        },
+        dimensions,
+        version: Some(version),
+    })
+}
+
 /// Composite onto white so transparent PNGs do not turn black as JPEG.
 fn flatten(img: &DynamicImage) -> RgbImage {
     // Opaque images convert directly; RGBA8 is read in place. Either way no
@@ -312,6 +366,8 @@ pub enum BatchOp {
     Pdf,
     Resize(u32),
     Compress(u64),
+    Zip,
+    CopyFiles,
 }
 
 pub const BATCH_BUTTONS: &[(&str, BatchOp)] = &[
@@ -322,6 +378,7 @@ pub const BATCH_BUTTONS: &[(&str, BatchOp)] = &[
     ("Under 1 MB", BatchOp::Compress(1)),
     ("Under 2 MB", BatchOp::Compress(2)),
     ("Under 5 MB", BatchOp::Compress(5)),
+    ("Create ZIP", BatchOp::Zip),
 ];
 
 pub fn batch_image(path: &Path) -> bool {
@@ -334,16 +391,20 @@ pub fn batch_image(path: &Path) -> bool {
         })
 }
 
-fn write_new(dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
-    use std::io::Write;
+fn create_output(dir: &Path, stem: &str, ext: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
     for i in 0..10_000 {
-        let name = if i == 0 {
-            format!("{stem}.{ext}")
+        let base = if i == 0 {
+            stem.to_owned()
         } else {
-            format!("{stem}-{i}.{ext}")
+            format!("{stem}-{i}")
+        };
+        let name = if ext.is_empty() {
+            base
+        } else {
+            format!("{base}.{ext}")
         };
         let path = dir.join(name);
-        let mut file = match std::fs::OpenOptions::new()
+        let file = match std::fs::OpenOptions::new()
             .create_new(true)
             .write(true)
             .open(&path)
@@ -352,17 +413,330 @@ fn write_new(dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> std::io::Result
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
         };
-        if let Err(error) = file.write_all(bytes) {
-            drop(file);
-            let _ = std::fs::remove_file(&path);
-            return Err(error);
-        }
-        return Ok(path);
+        return Ok((path, file));
     }
     Err(std::io::Error::other("No unused output filename"))
 }
 
+fn write_new(dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    let (path, mut file) = create_output(dir, stem, ext)?;
+    if let Err(error) = file.write_all(bytes) {
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        return Err(error);
+    }
+    Ok(path)
+}
+
+pub fn rotate_image(path: &Path) -> Result<PathBuf, String> {
+    save_derived_png(path, "rotated", open(path)?.rotate90())
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CropPixels {
+    pub source: (u32, u32),
+    pub left: u32,
+    pub top: u32,
+    pub right: u32,
+    pub bottom: u32,
+}
+
+impl CropPixels {
+    pub fn full(source: (u32, u32)) -> Self {
+        Self {
+            source,
+            left: 0,
+            top: 0,
+            right: source.0,
+            bottom: source.1,
+        }
+    }
+
+    pub fn size(self) -> (u32, u32) {
+        (self.right - self.left, self.bottom - self.top)
+    }
+
+    pub fn rotate_clockwise(&mut self) {
+        let (w, h) = self.source;
+        *self = Self {
+            source: (h, w),
+            left: h - self.bottom,
+            top: self.left,
+            right: h - self.top,
+            bottom: self.right,
+        };
+    }
+
+    fn valid(self, dimensions: (u32, u32)) -> bool {
+        self.source == dimensions
+            && self.left < self.right
+            && self.top < self.bottom
+            && self.right <= dimensions.0
+            && self.bottom <= dimensions.1
+    }
+}
+
+pub fn export_edited_image(
+    path: &Path,
+    region: CropPixels,
+    turns: u8,
+    redactions: &[CropPixels],
+    version: Option<ImageVersion>,
+) -> Result<PathBuf, String> {
+    let image = edited_image(path, region, turns, redactions, version)?;
+    let suffix = if !redactions.is_empty() {
+        "redacted"
+    } else if region.size() != region.source {
+        "cropped"
+    } else {
+        "rotated"
+    };
+    save_derived_png(path, suffix, image)
+}
+
+fn edited_image(
+    path: &Path,
+    region: CropPixels,
+    turns: u8,
+    redactions: &[CropPixels],
+    version: Option<ImageVersion>,
+) -> Result<DynamicImage, String> {
+    let source = if let Some(version) = version {
+        open_preview_source(path, version)?
+    } else {
+        open(path)?
+    };
+    let source = match turns {
+        1 => source.rotate90(),
+        2 => source.rotate180(),
+        3 => source.rotate270(),
+        _ => source,
+    };
+    if (source.width(), source.height()) != region.source {
+        return Err(
+            "Image dimensions changed. Reopen the preview and select the crop again.".into(),
+        );
+    }
+    if !region.valid(region.source) || redactions.iter().any(|mark| !mark.valid(region.source)) {
+        return Err("An edit is outside the image".into());
+    }
+    let source = if redactions.is_empty() {
+        source
+    } else {
+        let mut pixels = source.into_rgba8();
+        let stride = region.source.0 as usize;
+        let rgba = pixels.as_flat_samples_mut().samples.as_chunks_mut::<4>().0;
+        for mark in redactions {
+            for y in mark.top..mark.bottom {
+                let offset = y as usize * stride;
+                rgba[offset + mark.left as usize..offset + mark.right as usize]
+                    .fill([0, 0, 0, 255]);
+            }
+        }
+        DynamicImage::ImageRgba8(pixels)
+    };
+    let (w, h) = region.size();
+    if (w, h) == region.source {
+        return Ok(source);
+    }
+    Ok(source.crop_imm(region.left, region.top, w, h))
+}
+
+pub fn edited_clipboard_bitmap(
+    path: &Path,
+    region: CropPixels,
+    turns: u8,
+    redactions: &[CropPixels],
+    version: Option<ImageVersion>,
+) -> Result<Vec<u8>, String> {
+    let image = edited_image(path, region, turns, redactions, version)?.into_rgba8();
+    let (width, height) = image.dimensions();
+    let mut pixels = image.into_raw();
+    // A top-down BITMAPV5HEADER with explicit BGRA channel masks preserves alpha.
+    let mut bitmap = vec![0; 124];
+    for (offset, value) in [
+        (0, 124),
+        (4, width),
+        (8, (-(height as i32)) as u32),
+        (12, (32 << 16) | 1),
+        (16, 3),
+        (20, pixels.len() as u32),
+        (40, 0x00ff0000),
+        (44, 0x0000ff00),
+        (48, 0x000000ff),
+        (52, 0xff000000),
+        (56, 0x73524742),
+        (108, 4),
+    ] {
+        bitmap[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    bitmap.append(&mut pixels);
+    Ok(bitmap)
+}
+
+fn save_derived_png(path: &Path, suffix: &str, image: DynamicImage) -> Result<PathBuf, String> {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image
+        .write_to(&mut png, image::ImageFormat::Png)
+        .map_err(|err| err.to_string())?;
+    let stem = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("Image");
+    let dir = path.parent().ok_or("Missing output folder")?;
+    write_new(dir, &format!("{stem}-{suffix}"), "png", png.get_ref()).map_err(|err| err.to_string())
+}
+
+#[cfg(windows)]
+fn zip_paths(paths: &[PathBuf], dir: &Path) -> Result<PathBuf, String> {
+    use std::os::windows::process::CommandExt;
+    let mut command = std::process::Command::new(crate::net::system_tool("tar.exe"));
+    command
+        .args(["--format", "zip", "-cf", "-"])
+        .creation_flags(0x0800_0000);
+    let mut names = std::collections::HashSet::new();
+    let destination = dir.canonicalize().map_err(|err| err.to_string())?;
+    for path in paths {
+        let path = path
+            .canonicalize()
+            .map_err(|err| format!("{}: {err}", path.display()))?;
+        let name = path
+            .file_name()
+            .ok_or("Choose a file or folder below the drive root")?;
+        let parent = path.parent().ok_or("Cannot archive a drive root")?;
+        if !names.insert(name.to_string_lossy().to_lowercase()) {
+            return Err(format!(
+                "Two items have the same name: {}",
+                name.to_string_lossy()
+            ));
+        }
+        if destination.starts_with(&path) {
+            return Err("Choose an output folder outside the selected items".into());
+        }
+        command.arg("-C").arg(parent).arg(Path::new(".").join(name));
+    }
+    let (archive, out) = create_output(dir, "Shelf files", "zip").map_err(|err| err.to_string())?;
+    let result = command.stdout(out).output();
+    drop(command);
+    match result {
+        Ok(output) if output.status.success() => Ok(archive),
+        result => {
+            let _ = std::fs::remove_file(&archive);
+            Err(result.err().map_or_else(
+                || "Windows could not create the archive".into(),
+                |err| err.to_string(),
+            ))
+        }
+    }
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn zip_export_keeps_order_and_never_overwrites() {
+    let root = std::env::temp_dir().join(format!(
+        "hytte-zip-{}-{}",
+        std::process::id(),
+        crate::timer::now_ms()
+    ));
+    let first = root.join("first");
+    let second = root.join("second");
+    let output = root.join("output");
+    for dir in [&first, &second, &output] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let paths = [first.join("a.txt"), second.join("b.txt")];
+    std::fs::write(&paths[0], "first").unwrap();
+    std::fs::write(&paths[1], "second").unwrap();
+    let archive = zip_paths(&paths, &output).unwrap();
+    let listing = std::process::Command::new(crate::net::system_tool("tar.exe"))
+        .arg("-tf")
+        .arg(&archive)
+        .output()
+        .unwrap();
+    assert!(listing.status.success());
+    let names = String::from_utf8(listing.stdout).unwrap();
+    assert_eq!(
+        names
+            .lines()
+            .map(|name| name.trim_start_matches("./"))
+            .collect::<Vec<_>>(),
+        ["a.txt", "b.txt"]
+    );
+    assert_ne!(zip_paths(&paths, &output).unwrap(), archive);
+    assert!(zip_paths(&[paths[0].clone(), second.join("missing.txt")], &output).is_err());
+}
+
+fn copy_files(paths: &[PathBuf], dir: &Path) -> crate::drop::DropResult {
+    use std::fmt::Write;
+    let mut report = format!("Destination: {}\n", dir.display());
+    let mut copied = 0;
+    for path in paths {
+        let result = (|| -> std::io::Result<PathBuf> {
+            let mut source = std::fs::File::open(path)?;
+            if !source.metadata()?.is_file() {
+                return Err(std::io::Error::other("Choose a file"));
+            }
+            let stem = path
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .unwrap_or("file");
+            let ext = path
+                .extension()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default();
+            let (output, mut file) = create_output(dir, stem, ext)?;
+            let result = std::io::copy(&mut source, &mut file)
+                .and_then(|_| std::io::Write::flush(&mut file));
+            drop(file);
+            if let Err(error) = result {
+                let _ = std::fs::remove_file(&output);
+                return Err(error);
+            }
+            Ok(output)
+        })();
+        match result {
+            Ok(output) => {
+                copied += 1;
+                let _ = writeln!(report, "Copied: {}", output.display());
+            }
+            Err(error) => {
+                let _ = writeln!(report, "{}: {error}", path.display());
+            }
+        }
+    }
+    crate::drop::DropResult {
+        summary: format!("Copied {copied} of {} files", paths.len()),
+        open: (copied > 0).then(|| dir.to_path_buf()),
+        copy: Some(report),
+    }
+}
+
 pub fn batch(op: BatchOp, paths: &[PathBuf], dir: &Path) -> crate::drop::DropResult {
+    if op == BatchOp::CopyFiles {
+        return copy_files(paths, dir);
+    }
+    if op == BatchOp::Zip {
+        #[cfg(windows)]
+        let result = zip_paths(paths, dir);
+        #[cfg(not(windows))]
+        let result: Result<PathBuf, String> = Err("ZIP export is unavailable".into());
+        return match result {
+            Ok(path) => crate::drop::DropResult {
+                summary: format!("ZIP created · {} items", paths.len()),
+                open: Some(dir.to_path_buf()),
+                copy: Some(path.display().to_string()),
+            },
+            Err(error) => crate::drop::DropResult {
+                summary: error,
+                open: None,
+                copy: None,
+            },
+        };
+    }
     let mut report = format!("Destination: {}\n", dir.display());
     let mut success = 0;
     let mut pages = Vec::new();
@@ -374,6 +748,7 @@ pub fn batch(op: BatchOp, paths: &[PathBuf], dir: &Path) -> crate::drop::DropRes
             .unwrap_or("image");
         let result = (|| -> Result<String, String> {
             match op {
+                BatchOp::Zip | BatchOp::CopyFiles => unreachable!("file exports are handled first"),
                 BatchOp::Pdf => {
                     let page = page_for(path)?;
                     if page_bytes + page.data.len() > 128 * 1024 * 1024 {
@@ -472,12 +847,137 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shelf_crop_preserves_pixels_and_saves_a_unique_copy() {
+        let dir = std::env::temp_dir().join(format!("hytte-crop-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("source.png");
+        let image =
+            image::RgbaImage::from_fn(20, 10, |x, y| image::Rgba([x as u8, y as u8, 130, 128]));
+        image.save(&source).unwrap();
+        let region = CropPixels {
+            source: (20, 10),
+            left: 3,
+            top: 4,
+            right: 13,
+            bottom: 7,
+        };
+        let version = Some(image_version(&source).unwrap());
+        let cropped = export_edited_image(&source, region, 0, &[], version).unwrap();
+        let output = image::open(&cropped).unwrap().into_rgba8();
+        assert_eq!(output.dimensions(), (10, 3));
+        assert_eq!(output.get_pixel(0, 0), image.get_pixel(3, 4));
+        assert_eq!(output.get_pixel(9, 2), image.get_pixel(12, 6));
+        let bitmap = edited_clipboard_bitmap(&source, region, 0, &[], version).unwrap();
+        assert_eq!(&bitmap[0..4], &124u32.to_le_bytes());
+        assert_eq!(&bitmap[4..8], &10u32.to_le_bytes());
+        assert_eq!(&bitmap[8..12], &(-3i32).to_le_bytes());
+        assert_eq!(&bitmap[52..56], &0xff000000u32.to_le_bytes());
+        assert_eq!(bitmap.len(), 124 + 10 * 3 * 4);
+        assert_eq!(&bitmap[124..128], &[130, 4, 3, 128]);
+        assert_eq!(&bitmap[bitmap.len() - 4..], &[130, 6, 12, 128]);
+        assert_eq!(image::open(&source).unwrap().into_rgba8(), image);
+        let second = export_edited_image(&source, region, 0, &[], version).unwrap();
+        assert_ne!(cropped, second);
+        assert!(export_edited_image(
+            &source,
+            CropPixels {
+                source: (21, 10),
+                ..region
+            },
+            0,
+            &[],
+            version,
+        )
+        .is_err());
+        let full_rotated = CropPixels::full((10, 20));
+        let rotated = export_edited_image(&source, full_rotated, 1, &[], version).unwrap();
+        let rotated_image = image::open(&rotated).unwrap().into_rgba8();
+        assert_eq!(rotated_image, image::imageops::rotate90(&image));
+        let rotated_crop = CropPixels {
+            left: 2,
+            top: 3,
+            right: 6,
+            bottom: 8,
+            ..full_rotated
+        };
+        let rotated_bitmap =
+            edited_clipboard_bitmap(&source, rotated_crop, 1, &[], version).unwrap();
+        assert_eq!(&rotated_bitmap[124..128], &[130, 7, 3, 128]);
+        assert_eq!(
+            &rotated_bitmap[rotated_bitmap.len() - 4..],
+            &[130, 4, 7, 128]
+        );
+        let mut redaction = region;
+        redaction.rotate_clockwise();
+        let marks = [redaction];
+        let redacted = export_edited_image(&source, rotated_crop, 1, &marks, version).unwrap();
+        let flattened = image::open(&redacted).unwrap().into_rgba8();
+        let clipboard = edited_clipboard_bitmap(&source, rotated_crop, 1, &marks, version).unwrap();
+        for (x, y, pixel) in flattened.enumerate_pixels() {
+            let expected = if x >= 1 {
+                [0, 0, 0, 255]
+            } else {
+                rotated_image.get_pixel(x + 2, y + 3).0
+            };
+            assert_eq!(pixel.0, expected);
+            let [r, g, b, a] = expected;
+            let offset = 124 + (y * flattened.width() + x) as usize * 4;
+            assert_eq!(&clipboard[offset..offset + 4], &[b, g, r, a]);
+        }
+        assert_eq!(image::open(&source).unwrap().into_rgba8(), image);
+        {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&source)
+                .unwrap();
+            file.write_all(b"changed").unwrap();
+        }
+        assert!(
+            edited_clipboard_bitmap(&source, rotated_crop, 1, &marks, version)
+                .unwrap_err()
+                .contains("Image changed")
+        );
+        assert!(
+            export_edited_image(&source, rotated_crop, 1, &marks, version)
+                .unwrap_err()
+                .contains("Image changed")
+        );
+        for path in [cropped, second, rotated, redacted, source] {
+            std::fs::remove_file(path).unwrap();
+        }
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn shelf_preview_keeps_source_dimensions_and_premultiplies_alpha() {
+        let dir = std::env::temp_dir().join(format!("hytte-preview-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("image.png");
+        image::RgbaImage::from_pixel(1200, 600, image::Rgba([200, 100, 50, 128]))
+            .save(&source)
+            .unwrap();
+        let original = std::fs::read(&source).unwrap();
+        let preview = shelf_preview(&source).unwrap();
+        assert_eq!(preview.dimensions, (1200, 600));
+        assert_eq!((preview.bitmap.w, preview.bitmap.h), (1044, 522));
+        assert_eq!(&preview.bitmap.bgra[..4], &[25, 50, 100, 128]);
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        assert!(shelf_preview(&dir.join("missing.png")).is_err());
+        std::fs::remove_file(source).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
     fn batch_exports_unique_outputs_and_reports_unreadable_inputs() {
         let dir = std::env::temp_dir().join(format!("hytte-batch-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let source = dir.join("source.png");
         let missing = dir.join("missing.png");
         DynamicImage::new_rgba8(20, 10).save(&source).unwrap();
+        let rotated = rotate_image(&source).unwrap();
+        assert_eq!(image::image_dimensions(&rotated).unwrap(), (10, 20));
+        assert_eq!(image::image_dimensions(&source).unwrap(), (20, 10));
         let result = batch(BatchOp::Resize(10), &[source.clone(), missing], &dir);
         assert_eq!(result.summary, "1 of 2 images exported");
         assert!(result.copy.unwrap().contains("missing.png"));
@@ -492,6 +992,12 @@ mod tests {
         assert!(data
             .windows(b"/Count 2".len())
             .any(|part| part == b"/Count 2"));
+        let plain = dir.join("notes");
+        std::fs::write(&plain, b"note").unwrap();
+        let result = batch(BatchOp::CopyFiles, &[plain, dir.join("missing")], &dir);
+        assert_eq!(result.summary, "Copied 1 of 2 files");
+        assert_eq!(std::fs::read(dir.join("notes-1")).unwrap(), b"note");
+        assert_eq!(std::fs::read(dir.join("notes")).unwrap(), b"note");
         assert_eq!(dir.parent(), Some(std::env::temp_dir().as_path()));
         std::fs::remove_dir_all(dir).unwrap();
     }

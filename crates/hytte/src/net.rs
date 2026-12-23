@@ -3,7 +3,7 @@
 //! worker thread: it blocks until the reply (or the timeout).
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 /// Percent-encode a query value (UTF-8 bytes; only unreserved characters stay as they are).
 pub fn encode(s: &str) -> String {
@@ -30,11 +30,67 @@ pub fn system_tool(name: &str) -> PathBuf {
 /// the transfer. HTTPS only (including after a redirect) in release builds; debug builds also
 /// take `file://` so an update can be tried against a local fake release.
 pub fn fetch(url: &str, out: Option<&Path>, secs: u32, max_bytes: u64) -> Result<Vec<u8>, String> {
-    let exe = system_tool("curl.exe");
-    let mut cmd = Command::new(exe);
+    let mut cmd = curl(url, secs, max_bytes);
+    cmd.arg("--fail");
+    if let Some(p) = out {
+        cmd.arg("-o").arg(p);
+    }
+    let o = cmd
+        .output()
+        .map_err(|e| format!("couldn't run curl.exe: {e}"))?;
+    if !o.status.success() {
+        let err = String::from_utf8_lossy(&o.stderr);
+        return Err(format!("download failed: {}", err.trim()));
+    }
+    Ok(o.stdout)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum HttpError {
+    Connection,
+    Timeout,
+    Other,
+}
+
+/// Keep the response status and body so callers can distinguish input and service errors.
+pub(crate) fn fetch_http(
+    url: &str,
+    secs: u32,
+    max_bytes: u64,
+) -> Result<(u16, Vec<u8>), HttpError> {
+    let o = curl(url, secs, max_bytes)
+        .args(["--write-out", "\n%{http_code}"])
+        .output()
+        .map_err(|_| HttpError::Other)?;
+    http_response(o)
+}
+
+fn http_response(o: Output) -> Result<(u16, Vec<u8>), HttpError> {
+    if !o.status.success() {
+        return Err(match o.status.code() {
+            Some(5..=7) => HttpError::Connection,
+            Some(28) => HttpError::Timeout,
+            _ => HttpError::Other,
+        });
+    }
+    let mut body = o.stdout;
+    let split = body
+        .iter()
+        .rposition(|&byte| byte == b'\n')
+        .ok_or(HttpError::Other)?;
+    let status = std::str::from_utf8(&body[split + 1..])
+        .ok()
+        .and_then(|code| code.parse().ok())
+        .ok_or(HttpError::Other)?;
+    body.truncate(split);
+    Ok((status, body))
+}
+
+fn curl(url: &str, secs: u32, max_bytes: u64) -> Command {
+    let mut cmd = Command::new(system_tool("curl.exe"));
     cmd.args([
         "-q",
-        "-fsSL",
+        "-sSL",
         "--max-time",
         &secs.to_string(),
         "--max-filesize",
@@ -46,22 +102,12 @@ pub fn fetch(url: &str, out: Option<&Path>, secs: u32, max_bytes: u64) -> Result
     cmd.arg("-H")
         .arg(format!("User-Agent: hytte/{}", env!("CARGO_PKG_VERSION")))
         .arg(url);
-    if let Some(p) = out {
-        cmd.arg("-o").arg(p);
-    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let o = cmd
-        .output()
-        .map_err(|e| format!("couldn't run curl.exe: {e}"))?;
-    if !o.status.success() {
-        let err = String::from_utf8_lossy(&o.stderr);
-        return Err(format!("download failed: {}", err.trim()));
-    }
-    Ok(o.stdout)
+    cmd
 }
 
 #[cfg(test)]

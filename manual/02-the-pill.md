@@ -30,7 +30,11 @@ Right-clicking the pill opens the timer card.
 
 ## Inbox, Projects and Search
 
-- **Inbox** on Home puts live agent requests under **Needs you**, above recent activity. Filter by **Attention**, **Failed**, or **Downloads**. Hover a row or move to it with the keyboard for **Clear**. **Clear all** clears completed activity across filters, while live requests stay available. **Undo** restores the last clear for ten seconds. The focus recap opens activity from that session. In **Settings → Panes → Inbox history**, you can keep up to seven days of recent activity on this PC and choose whether to include masked error output.
+Use **Mark as read** in Inbox to clear the unread dot and keep all activity. Opening Inbox leaves the dot in place until you mark it as read or clear the history.
+
+Hover a completed row or move through Inbox with the keyboard to **Pin** it. Pinned rows appear above dated history and stay when you clear a view. Choose the event count to show every row in a repeat group. **Snooze** hides eligible completed rows for 15 minutes. Open **Snoozed** to restore one before then. Live agent requests stay under **Needs you**.
+
+- **Inbox** on Home puts live agent requests under **Needs you**, above recent activity. Filter by **Attention**, **Failed**, or **Downloads**. Hover a row or move to it with the keyboard for **Clear**. The clear button at the top clears completed activity in the current view, including the focus recap. Live requests stay available. **Undo** restores the last clear for ten seconds. In **Settings → Panes → Inbox history**, you can keep up to seven days of recent activity on this PC and choose whether to include masked error output.
 - **Projects** are accessible through Search Hytte. Search for a project by name or type **Open projects** to see the list. Projects group tasks, coding agents, and linked dev servers by working folder. Type **Create project** in Search to add a folder, or run a command from that folder with `hytte run -- <command>`. Use **Attach** to link a kept note or a Shelf file. Unpinning leaves those links on the saved project. **Remove…** removes the saved project and its links after confirmation.
 - **Search Hytte** finds actions, projects, kept notes, Shelf files, Inbox activity, and settings. Use the category filters to narrow results or pin entries for quick access. See [Search Hytte](12-search.md) for example queries, keyboard controls, and shortcut setup.
 
@@ -54,7 +58,7 @@ Right-clicking the pill opens the timer card.
 | Battery that fills / drains | You plugged in / unplugged the charger. |
 | Green bell card | A timer finished. |
 | Small card with a ring, drop or figure | A break reminder: look away, drink, stretch. |
-| Thin pale line along the pill | A focus session is running. |
+| Thin colored line along the pill | Shows progress for the nearest countdown or focus session. |
 | Thin grey line | A window is covering the pill's spot. Point at the line to bring it back. |
 
 | Idle | Quick controls | Music | Timer |

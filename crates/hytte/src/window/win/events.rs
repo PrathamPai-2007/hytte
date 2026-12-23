@@ -22,6 +22,9 @@ impl Ui {
                 event => event,
             };
             match e {
+                UiEvent::CurrencyResult(generation, result) => {
+                    self.model.currency_lookup.finish(generation, result);
+                }
                 UiEvent::BackupChooser(mode) => self.backup_dialog(hwnd, mode),
                 UiEvent::BackupResult(result, success) => {
                     let mut chip = Chip::new(
@@ -83,13 +86,7 @@ impl Ui {
                             peek_for_input = Some(until);
                             // An agent waiting on you shows even over a maximised terminal.
                             self.model.force_until = Some(until);
-                            if self.cfg.agent.sound && !self.quiet() {
-                                unsafe {
-                                    let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(
-                                        MB_ICONASTERISK,
-                                    );
-                                }
-                            }
+                            self.agent_notification_sound();
                         }
                     }
                     // First sight of a task with an owner: remember which terminal tab it ran in.
@@ -151,6 +148,13 @@ impl Ui {
                             continue;
                         }
                         self.model.task_outcome(id, now);
+                        if route == Delivery::Interrupt
+                            && !agent_row
+                            && !self.quiet()
+                            && !self.gaming
+                        {
+                            crate::timer::play_wav(&self.cfg.notifications.task_sound_file, false);
+                        }
                         if self.model.holding() {
                             // A Focus session: counted, told when it ends.
                             if *failed {
@@ -274,6 +278,68 @@ impl Ui {
                         self.rend.set_thumb(id, &b);
                     }
                 }
+                UiEvent::ShelfPreviewReady(request, image) => {
+                    if let Some(preview) = self
+                        .model
+                        .shelf_preview
+                        .as_mut()
+                        .filter(|preview| preview.request == request)
+                    {
+                        if let Err(err) = &image {
+                            crate::logging::line(&format!("Shelf preview: {err}"));
+                        }
+                        preview.image = Some(image);
+                    }
+                }
+                UiEvent::ShelfCropSaved(request, result) => {
+                    if let Some(preview) = self
+                        .model
+                        .shelf_preview
+                        .as_mut()
+                        .filter(|p| p.request == request)
+                    {
+                        preview.exporting = false;
+                        if result.is_ok() {
+                            preview.crop = None;
+                            if self.anim.scene == Scene::ExpShelf {
+                                self.kb_focus = None;
+                            }
+                        }
+                    }
+                    let chip = match result {
+                        Ok(path) => {
+                            let mut chip = Chip::new("Image copy saved", now);
+                            chip.open = Some(path);
+                            chip
+                        }
+                        Err(message) => {
+                            let mut chip = Chip::new(message, now);
+                            chip.tone = crate::ui_state::Tone::Warn;
+                            chip
+                        }
+                    };
+                    self.model.interrupt(chip, now);
+                }
+                UiEvent::ShelfCropCopied(request, result) => {
+                    let Some(preview) = self
+                        .model
+                        .shelf_preview
+                        .as_mut()
+                        .filter(|preview| preview.request == request)
+                    else {
+                        continue;
+                    };
+                    preview.exporting = false;
+                    let chip = match result.and_then(|bitmap| set_clipboard_bitmap(hwnd, &bitmap)) {
+                        Ok(()) => Chip::new("Image copied to clipboard", now),
+                        Err(message) => {
+                            let mut chip = Chip::new(message, now);
+                            chip.tone = crate::ui_state::Tone::Warn;
+                            chip
+                        }
+                    };
+                    self.model.interrupt(chip, now);
+                }
                 // Mid-seek, a late position update would yank the knob back.
                 UiEvent::Media(m) if !self.scrubbing(&Action::Seek) => {
                     self.model.apply_media(m, now)
@@ -333,6 +399,25 @@ impl Ui {
                         chip.key = Some(format!("bluetooth:{name}"));
                         self.model.push_chip(chip, now);
                     }
+                }
+                UiEvent::DropNote(text) => {
+                    let saved = self
+                        .model
+                        .jot
+                        .add(crate::jot::Kind::Note, &text, true, crate::timer::now_ms())
+                        .is_some();
+                    self.model.jot_dirty |= saved;
+                    let mut chip = Chip::new(
+                        if saved {
+                            "Note saved"
+                        } else {
+                            "Could not save note"
+                        },
+                        now,
+                    );
+                    chip.prio = crate::ui_state::Prio::Card;
+                    chip.tone = if saved { Tone::Info } else { Tone::Warn };
+                    self.model.interrupt(chip, now);
                 }
                 UiEvent::DropQr(item) => {
                     if self.add_staged(vec![item], now) == 0 {
@@ -502,17 +587,25 @@ impl Ui {
                         reply,
                     });
                     self.show_ask(now);
-                    if self.cfg.agent.sound && !self.quiet() {
-                        unsafe {
-                            let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(
-                                MB_ICONASTERISK,
-                            );
-                        }
-                    }
+                    self.agent_notification_sound();
                 }
             }
         }
         self.after_model_change(hwnd);
+    }
+
+    fn agent_notification_sound(&self) {
+        let sound = &self.cfg.agent.sound_file;
+        if self.cfg.agent.sound
+            && !self.quiet()
+            && !self.ringing
+            && !sound.eq_ignore_ascii_case("silent")
+            && !crate::timer::play_wav(sound, false)
+        {
+            unsafe {
+                let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONASTERISK);
+            }
+        }
     }
 
     /// A live edit of `config.toml`. Most settings are read where they're used, so only
@@ -528,12 +621,14 @@ impl Ui {
             || new.general.monitor_hotkey != self.cfg.general.monitor_hotkey
             || new.general.note_hotkey != self.cfg.general.note_hotkey
             || new.general.search_hotkey != self.cfg.general.search_hotkey
+            || new.general.capture_hotkey != self.cfg.general.capture_hotkey
             || new.ai.hotkey != self.cfg.ai.hotkey;
         if new.general.hide_from_capture != self.cfg.general.hide_from_capture {
             set_capture_hidden(
                 HWND(HWND_ADDR.load(Ordering::Relaxed) as *mut _),
                 new.general.hide_from_capture,
             );
+            reference::capture_hidden(new.general.hide_from_capture);
         }
         if new.general.autostart != self.cfg.general.autostart {
             crate::config::ensure_autostart(new.general.autostart);
@@ -555,6 +650,9 @@ impl Ui {
         self.model.ignore = ignore_list(&new);
         self.light = theme_is_light(&new.general.theme);
         self.model.adaptive_glow = new.general.adaptive_glow;
+        self.model.compact_music_indicator = new.general.compact_music_indicator;
+        self.model.compact_minimal = new.general.compact_minimal;
+        self.model.idle_width = new.general.idle_width;
         self.model.finish_peek = Duration::from_secs(new.general.finish_peek_secs);
         self.model.glow_gain = new.general.glow_gain();
         self.model.body_alpha = new.general.pill_opacity.clamp(0.4, 1.0);
@@ -566,7 +664,7 @@ impl Ui {
         }
         self.model.notifications = Some(new.notifications.clone());
         self.model.focus_presets.clone_from(&new.timer.presets);
-        self.model.screenshot_expiry = new.shelf.screenshot_secs > 0;
+        self.model.screenshot_lifetime = Duration::from_secs(new.shelf.screenshot_secs);
         self.model.rounds = new.timer.rounds;
         self.model.apply_ai(&new.ai);
         self.model.apply_panes(&new.panes);
@@ -583,6 +681,10 @@ impl Ui {
         crate::bluetooth::configure(new.moments.bluetooth, None);
         self.model
             .apply_clipboard(new.clipboard.history, new.clipboard.expire_secs);
+        if self.ringing && new.timer.sound_file != self.cfg.timer.sound_file {
+            crate::timer::ring(false, "");
+            self.ringing = false;
+        }
         self.cfg = new;
         if screenshot_timer_changed {
             self.arm_shots(HWND(HWND_ADDR.load(Ordering::Relaxed) as *mut _));

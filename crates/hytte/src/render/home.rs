@@ -8,7 +8,7 @@ impl Renderer {
         use crate::ui_state::Awake;
         let m = fr.model;
         let (gap, y, height) = (8.0, 12.0, 54.0);
-        let tile_width = (w - 32.0 - gap * 3.0) / 4.0;
+        let tile_width = (w - 32.0 - gap * 2.0) / 3.0;
         let x = |i: f32| 16.0 + i * (tile_width + gap);
         let (mic_icon, mic_sub, mic_on) = if m.mic_muted {
             ('\u{F781}', "Muted", Some(RED))
@@ -50,29 +50,9 @@ impl Renderer {
             Action::CycleAwake,
         );
 
-        let (timer_sub, timer_on) = match &m.timer {
-            Some(t) => (
-                crate::timer::fmt(t.remaining_ms(crate::timer::now_ms())),
-                Some(BLUE),
-            ),
-            None => (String::new(), None),
-        };
         self.group(2);
         self.tile(
             x(2.0),
-            y,
-            tile_width,
-            height,
-            '\u{E916}',
-            "Timer",
-            &timer_sub,
-            timer_on,
-            Action::OpenTimer,
-        );
-
-        self.group(3);
-        self.tile(
-            x(3.0),
             y,
             tile_width,
             height,
@@ -83,14 +63,14 @@ impl Renderer {
             Action::OpenSearch,
         );
 
-        self.group(4);
+        self.group(3);
         self.home_audio(m, w);
-        self.group(5);
+        self.group(4);
         self.home_brightness(m, w);
         if m.apps_open {
             self.app_rows(m, 132.0, w);
         }
-        self.group(6);
+        self.group(5);
         self.home_shortcuts(m, w, 136.0 + m.apps_h() as f32);
     }
 
@@ -435,7 +415,7 @@ impl Renderer {
             self.cc(self.fg(), 0.97),
             Some(tween::key("battery", 0)),
         );
-        let sub = match b.left() {
+        let sub = match b.left().or_else(|| b.charge_time()) {
             Some(l) => format!("{}  ·  {l}", capitalise(&b.flow())),
             None => capitalise(&b.flow()),
         };

@@ -84,7 +84,49 @@ impl Ui {
         }
         let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
         match VIRTUAL_KEY(vk) {
+            VK_ESCAPE
+                if self.anim.scene == Scene::ExpShelf
+                    && self.model.shelf_preview_item().is_some() =>
+            {
+                if let Some(preview) = self.model.shelf_preview.as_mut() {
+                    if preview.exporting {
+                        return;
+                    }
+                    match preview.crop.as_ref() {
+                        Some(crop) => {
+                            let captured = crop.drag.is_some();
+                            preview.crop = None;
+                            preview.redacting = false;
+                            if captured {
+                                unsafe {
+                                    let _ = ReleaseCapture();
+                                }
+                            }
+                        }
+                        None => self.model.shelf_preview = None,
+                    }
+                }
+                self.kb_focus = None;
+                self.after_model_change(hwnd);
+            }
             VK_ESCAPE => self.end_keyboard(true),
+            VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN
+                if self
+                    .kb_focus
+                    .and_then(|i| self.hits.get(i))
+                    .is_some_and(|hit| hit.action == Action::ShelfCropArea) =>
+            {
+                let (dx, dy) = match VIRTUAL_KEY(vk) {
+                    VK_LEFT => (-0.02, 0.0),
+                    VK_RIGHT => (0.02, 0.0),
+                    VK_UP => (0.0, -0.02),
+                    _ => (0.0, 0.02),
+                };
+                if let Some(crop) = self.shelf_crop_mut() {
+                    crop.resize(shift, dx, dy);
+                    self.kick();
+                }
+            }
             VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN
                 if self
                     .kb_focus
@@ -192,30 +234,11 @@ impl Ui {
 
     /// The timer setup card is open (no timer running): digits type its minutes.
     pub(super) fn setting_timer(&self) -> bool {
-        self.model.timer_panel && self.model.timer.is_none()
-    }
-
-    pub(super) fn try_search_hotkey(&self, hwnd: HWND, spec: &str) -> bool {
-        use windows::Win32::UI::Input::KeyboardAndMouse::{
-            RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_NOREPEAT,
-        };
-        let Some((mods, key)) = crate::config::parse_hotkey(spec) else {
-            return false;
-        };
-        unsafe {
-            if RegisterHotKey(
-                Some(hwnd),
-                SEARCH_HOTKEY_ID,
-                HOT_KEY_MODIFIERS(mods) | MOD_NOREPEAT,
-                key,
-            )
-            .is_err()
-            {
-                return false;
-            }
-            let _ = UnregisterHotKey(Some(hwnd), SEARCH_HOTKEY_ID);
-        }
-        true
+        self.model.preset_edit.is_none()
+            && (self.model.timer_view == crate::ui_state::TimerView::Countdowns
+                || (self.model.timer_view == crate::ui_state::TimerView::Focus
+                    && self.model.timer.is_none()))
+            && (self.model.timer_panel || self.model.panel() == Panel::Timer)
     }
 
     /// (Re)register the global hotkey from the config.
@@ -229,6 +252,7 @@ impl Ui {
             (NOTE_HOTKEY_ID, &self.cfg.general.note_hotkey),
             (AI_HOTKEY_ID, &self.cfg.ai.hotkey),
             (SEARCH_HOTKEY_ID, &self.cfg.general.search_hotkey),
+            (CAPTURE_HOTKEY_ID, &self.cfg.general.capture_hotkey),
         ] {
             let bit = 1u32 << (id - 1);
             crate::config::HOTKEYS_TAKEN.fetch_and(!bit, Ordering::Relaxed);

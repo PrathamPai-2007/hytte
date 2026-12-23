@@ -46,7 +46,6 @@ pub fn finish() {
 pub const STEPS: usize = 4;
 pub const SHELF: usize = 2;
 pub const SHORTCUT: usize = 3;
-pub const SEARCH_KEY: &str = "Win+Alt+H";
 
 /// The sample uses an ordinary result chip without recording a task or Inbox outcome.
 pub fn chip(
@@ -85,14 +84,14 @@ pub fn chip(
         ),
         _ => (
             if hotkey.is_empty() {
-                "Open Search from anywhere\nUse Win+Alt+H, or open Search from Home."
+                "Open Search from anywhere\nSet a shortcut, or open Search from Home."
             } else {
                 "Search is ready\nUse your shortcut, or open Search from Home."
             },
             Tone::Info,
             if hotkey.is_empty() {
                 vec![
-                    ("Use Win+Alt+H", ChipAction::WelcomeHotkeys),
+                    ("Shortcut settings", ChipAction::WelcomeHotkeys),
                     ("Done", ChipAction::WelcomeSkip),
                 ]
             } else {
@@ -101,6 +100,9 @@ pub fn chip(
         ),
     };
     let mut chip = Chip::new(text, now);
+    if step == SHORTCUT && !hotkey.is_empty() {
+        chip.note = Some(hotkey.into());
+    }
     chip.tone = tone;
     chip.hold = std::time::Duration::from_secs(120);
     chip.extra = extra

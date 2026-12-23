@@ -14,11 +14,14 @@ pub enum Conv {
     /// Re-encode to drop EXIF/GPS.
     Clean,
     Ocr,
+    Rotate,
     /// Decode a text snippet that is a JWT, a Unix time, URL- or base64-encoded, or a hex
     /// colour (see [`decode`]).
     Decode,
     /// Turn a text snippet (a link, a Wi-Fi code, a note) into a QR code image to scan.
     Qr,
+    /// Save dropped text directly to Notes.
+    SaveNote,
     /// Copy an image as a `data:` URI (base64), to paste into HTML, CSS or JSON.
     Base64,
     /// Copy an image as a Markdown image link to its file.
@@ -83,6 +86,7 @@ pub fn chips_for(path: &Path) -> Vec<(&'static str, Conv)> {
                 ("To PDF", Conv::Pdf),
                 ("Remove metadata", Conv::Clean),
                 ("Read text", Conv::Ocr),
+                ("Rotate 90°", Conv::Rotate),
             ],
             copy_as(path),
         ]
@@ -92,6 +96,7 @@ pub fn chips_for(path: &Path) -> Vec<(&'static str, Conv)> {
                 ("Compress", Conv::Under(TARGET_MB)),
                 ("To PDF", Conv::Pdf),
                 ("Read text", Conv::Ocr),
+                ("Rotate 90°", Conv::Rotate),
             ],
             copy_as(path),
         ]
@@ -216,6 +221,14 @@ pub fn run(op: Conv, src: &Path) -> Outcome {
             "PDF",
         ),
         Conv::Clean => clean_image(src),
+        Conv::Rotate => match convert::rotate_image(src) {
+            Ok(path) => Outcome {
+                summary: "Rotated image saved".into(),
+                open: Some(path),
+                copy: None,
+            },
+            Err(error) => Outcome::msg(error),
+        },
         Conv::Ocr => match ocr_image(src) {
             Ok(t) if !t.trim().is_empty() => Outcome {
                 summary: format!("{} characters copied", t.trim().chars().count()),
@@ -274,6 +287,7 @@ pub fn run(op: Conv, src: &Path) -> Outcome {
         Conv::Auto => transform_file(src),
         // Answered in a card by the pill itself; never run as a file job.
         Conv::Ai(_) => Outcome::msg("Ask is answered in a card"),
+        Conv::SaveNote => Outcome::msg("Drop text to save a note"),
     }
 }
 
@@ -741,7 +755,7 @@ pub fn decode(text: &str) -> Option<(&'static str, String, String)> {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        let summary = match exp.and_then(|e| local_datetime(e * 1000).map(|d| (e, d))) {
+        let summary = match exp.and_then(|e| local_datetime(e.checked_mul(1000)?).map(|d| (e, d))) {
             Some((e, d)) if e < now => format!("JWT · expired {d} · copied"),
             Some((_, d)) => format!("JWT · expires {d} · copied"),
             None => "JWT decoded · copied".into(),
@@ -997,6 +1011,7 @@ mod tests {
                 "To PDF",
                 "Remove metadata",
                 "Read text",
+                "Rotate 90°",
                 "Copy as Markdown" // no such file, so no base64 offer
             ]
         );

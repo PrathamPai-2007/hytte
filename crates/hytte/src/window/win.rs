@@ -39,7 +39,8 @@ mod forecast;
 mod frame;
 mod input;
 mod mediactl;
-mod project_picker;
+pub(super) mod project_picker;
+mod reference;
 mod scripts;
 mod shots;
 mod typing;
@@ -60,6 +61,7 @@ const MONITOR_HOTKEY_ID: i32 = 2;
 const NOTE_HOTKEY_ID: i32 = 3;
 const AI_HOTKEY_ID: i32 = 4;
 const SEARCH_HOTKEY_ID: i32 = 5;
+const CAPTURE_HOTKEY_ID: i32 = 6;
 
 const T_DWELL: usize = 1;
 const T_COLLAPSE: usize = 2;
@@ -89,6 +91,18 @@ struct Shared {
     ticker: OnceLock<std::thread::Thread>,
     drop_tx: Sender<DropJob>,
     drop_targets: Mutex<[Option<dnd::DropHit>; 2]>,
+}
+
+impl Shared {
+    fn request_frame(&self) {
+        let hwnd = self.hwnd.load(Ordering::Relaxed);
+        if hwnd != 0
+            && !self.tick_pending.swap(true, Ordering::SeqCst)
+            && unsafe { PostMessageW(Some(hwnd_of(hwnd)), WM_TICK, WPARAM(0), LPARAM(0)) }.is_err()
+        {
+            self.tick_pending.store(false, Ordering::SeqCst);
+        }
+    }
 }
 
 static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
@@ -130,6 +144,16 @@ fn shows_pressed(pressed: bool, press_at: Option<Instant>, now: Instant) -> bool
 /// collapsed, and a build can sit on a collapsed pill for an hour (`docs/12-performance.md`).
 const AMBIENT_OPEN_HZ: f64 = 66.0;
 const AMBIENT_COLLAPSED_HZ: f64 = 30.0;
+const AMBIENT_BACKGROUND_TASK_HZ: f64 = 15.0;
+
+fn legacy_pacing_benchmark() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var_os("HYTTE_PERF").as_deref() == Some(std::ffi::OsStr::new("1"))
+            && std::env::var_os("HYTTE_PERF_LEGACY_PACING").as_deref()
+                == Some(std::ffi::OsStr::new("1"))
+    })
+}
 
 /// Vblanks per frame for motion that should run near `target` Hz on a display refreshing at
 /// `hz` (60 when that isn't known).
@@ -682,6 +706,9 @@ pub fn run_windows(
         ui.light = theme_is_light(&ui.cfg.general.theme);
         ui.accent = windows_accent();
         ui.model.adaptive_glow = ui.cfg.general.adaptive_glow;
+        ui.model.compact_music_indicator = ui.cfg.general.compact_music_indicator;
+        ui.model.compact_minimal = ui.cfg.general.compact_minimal;
+        ui.model.idle_width = ui.cfg.general.idle_width;
         ui.model.finish_peek = Duration::from_secs(ui.cfg.general.finish_peek_secs);
         ui.model.glow_gain = ui.cfg.general.glow_gain();
         ui.model.body_alpha = ui.cfg.general.pill_opacity.clamp(0.4, 1.0);
@@ -709,7 +736,7 @@ pub fn run_windows(
         }
         ui.model.notifications = Some(ui.cfg.notifications.clone());
         ui.model.focus_presets.clone_from(&ui.cfg.timer.presets);
-        ui.model.screenshot_expiry = ui.cfg.shelf.screenshot_secs > 0;
+        ui.model.screenshot_lifetime = Duration::from_secs(ui.cfg.shelf.screenshot_secs);
         ui.model.rounds = ui.cfg.timer.rounds;
         if ui.cfg.shelf.persist {
             match crate::shelf::load(true) {
@@ -722,7 +749,10 @@ pub fn run_windows(
             }
         }
         ui.model.timer_min = 25;
-        ui.model.timer = crate::timer::load();
+        (ui.model.timer, ui.model.countdowns) = crate::timer::load();
+        if ui.model.timer.is_some() && ui.model.countdowns.is_empty() {
+            ui.model.timer_view = crate::ui_state::TimerView::Focus;
+        }
         ui.refresh_monitor();
         ui.layout();
         ui.anim.rect.snap();
@@ -786,9 +816,7 @@ pub fn run_windows(
                     std::thread::park();
                     continue;
                 }
-                if !s4.tick_pending.swap(true, Ordering::SeqCst) {
-                    post(WM_TICK);
-                }
+                s4.request_frame();
                 let n = s4.stride.load(Ordering::Relaxed).max(1);
                 for _ in 0..n {
                     let t = Instant::now();
@@ -819,6 +847,7 @@ pub fn run_windows(
         // where GPU drivers deadlock: the process then never exits (and holds the single-
         // instance mutex, so neither a restart nor an update can start a new one).
         crate::settings_win::close();
+        reference::close();
         UI.with(|c| drop(c.borrow_mut().take()));
         tray.remove();
         let _ = RevokeDragDrop(hwnd);
@@ -996,6 +1025,30 @@ unsafe fn clipboard_bytes(hwnd: HWND, format: u32) -> Option<Vec<u8>> {
     });
     let _ = CloseClipboard();
     out
+}
+
+fn set_clipboard_bitmap(hwnd: HWND, bitmap: &[u8]) -> Result<(), String> {
+    let error = || "Couldn’t copy image. Try again.".to_string();
+    unsafe {
+        let memory = GlobalAlloc(GMEM_MOVEABLE, bitmap.len()).map_err(|_| error())?;
+        let dest = GlobalLock(memory).cast::<u8>();
+        if dest.is_null() {
+            let _ = GlobalFree(Some(memory));
+            return Err(error());
+        }
+        std::ptr::copy_nonoverlapping(bitmap.as_ptr(), dest, bitmap.len());
+        let _ = GlobalUnlock(memory);
+        let result = OpenClipboard(Some(hwnd)).and_then(|()| {
+            let result = EmptyClipboard()
+                .and_then(|()| SetClipboardData(17 /* CF_DIBV5 */, Some(HANDLE(memory.0))));
+            let _ = CloseClipboard();
+            result
+        });
+        if result.is_err() {
+            let _ = GlobalFree(Some(memory));
+        }
+        result.map(|_| ()).map_err(|_| error())
+    }
 }
 
 fn set_clipboard(hwnd: HWND, s: &str) {

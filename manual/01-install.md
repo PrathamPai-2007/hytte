@@ -16,7 +16,7 @@ Hytte adds itself to your `PATH`, so the `hytte` command works in any terminal y
 
 ## First run
 
-Choose a sample build result, try dropping a file onto the Shelf, or start a five-minute timer. The sample is labeled and creates no Inbox entry. Afterward, you can opt in to **Win + Alt + H** for [Search Hytte](12-search.md). If it is taken, Settings opens so you can choose another. Search is always available from Home. Choose **Skip** to close the welcome card or replay it from Settings.
+Choose a sample build result, try dropping a file onto the Shelf, or start a five-minute timer. The sample is labeled and creates no Inbox entry. The tour shows the shortcut for [Search Hytte](12-search.md), **Win + Shift + Q** by default. If Windows reports a conflict, choose **Shortcut settings** to set another. Search is always available from Home. Choose **Skip** to close the welcome card or replay it from Settings.
 
 ## Finish setting up
 
