@@ -67,7 +67,7 @@ Edits apply without a restart. `config::spawn_watcher` blocks on `FindFirstChang
 | fullscreen keys | `evaluate_fullscreen` runs again. |
 | Everything else | Read at the point of use (`self.cfg`, or `config::load()` for `output_folder`). |
 
-Lowering `[shelf] max_items` keeps existing tiles and only limits new ones. `add_to_path` and `check_updates` matter at next startup. Old keys (`renderer`, `solid_pill`, `acrylic`, `config_version`, `top_offset`, `suppress_fullscreen`, `fullscreen_mode`) are ignored silently; any other unknown key is ignored but named, including an unknown key inside a `[[script_pane]]` (`script_pane.comand`).
+Lowering `[shelf] max_items` keeps existing tiles and only limits new ones. `add_to_path` takes effect at the next startup. Old keys (`renderer`, `solid_pill`, `acrylic`, `config_version`, `top_offset`, `suppress_fullscreen`, `fullscreen_mode`) are ignored silently; any other unknown key is ignored but named, including an unknown key inside a `[[script_pane]]` (`script_pane.comand`).
 
 ### Writing the file
 
@@ -102,6 +102,7 @@ Hytte writes `config.toml` only to create it on first run (`config::save`), for 
 | `fullscreen` | `"line"` | Over a maximised window or fullscreen browser / player: `"line"` (3 px bar), `"hide"` (fade out), `"off"`. Games always hide fully unless `"off"` ([section 7](07-window-and-input.md#fullscreen-suppression)). Pre-1.2.2 `suppress_fullscreen = false` / `fullscreen_mode = "hide"` read as `"off"` / `"hide"`. |
 | `finish_peek_secs` | `3` | How long the pill opens for a finished or failed task; `0` = stays closed. |
 | `check_updates` | `true` | Daily update check, first 60 s after start ([section 15](15-updates.md)). The tray item works either way. Live. |
+| `auto_install_updates` | `true` | Install a verified update while Hytte and the Windows session are idle. Requires background checks. Live. |
 | `hide_from_capture` | `false` | Keep the pill out of screenshots, recordings and screen share (`WDA_EXCLUDEFROMCAPTURE`); you still see it. Live. The default was `true` before 1.7; a file that says `true` keeps it. |
 | `note_hotkey` | `""` | Global chord that opens Notes with the cursor ready, e.g. `"Win+Alt+J"`. Empty = off. Live. |
 | `skin` | `"graphite"` | `"graphite"`, `"aurora"`, `"ember"`, `"moss"`, `"dusk"`, `"accent"` (the Windows accent colour; graphite until it is known) or a colour `"#rrggbb"` (the custom skin: only its hue and saturation count, made dark or light like the accent skin by `skin::accent_body`); anything else is graphite. Live. The settings show it as seven colour discs (graphite is named **Slate** there); with a colour, **Skin colour** (hue) and **Vividness** (saturation) sliders sit under them and write `"#rrggbb"` on release. |

@@ -71,7 +71,7 @@ Two rules hold everywhere:
 | Pane packs watcher | `FindFirstChangeNotificationW` on `%APPDATA%\Hytte\panes` (with subfolders), then a 300 ms settle and a rescan; sends `Packs` only when the packs differ |
 | Drop Vault workers (2), terminal tabs | their job / command channels |
 | Short-lived | script pane command (one per run, only while its pane is open), action command (one per click), media command, thumbnail loader, shelf staging, place search, forecast, lyrics lookup, sleep fade, Ask requests and the Ollama start, Start Menu shortcut, PATH setup, update install, manual update check, terminal setup |
-| Update checker | a 60 s sleep, then one check a day (`check_updates`) |
+| Update checker | First check after 60 s, then daily. With an automatic update pending, retry idle installation every five minutes. |
 
 ## Talking to the UI thread
 
