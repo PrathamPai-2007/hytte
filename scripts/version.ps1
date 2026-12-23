@@ -3,17 +3,19 @@
 # manifest (bucket/hytte.json: version and the urls).
 #
 #   version.ps1 check [vX.Y.Z]   fail unless they all agree (and match the tag, when given)
+#   version.ps1 check-source [vX.Y.Z] / check-manifests [vX.Y.Z]   validate independently
+#   version.ps1 set-source X.Y.Z  update Cargo versions for a manual release
 #   version.ps1 set X.Y.Z        write the version everywhere; the manifests' hashes become placeholders
 #   version.ps1 hash <zip>       write that zip's SHA-256 (hytte-<v>-x64.zip or -arm64.zip) into both
 #                                manifests (the release job's step)
 #
 # Works in Windows PowerShell 5.1 and PowerShell 7.
 param(
-    [Parameter(Mandatory, Position = 0)][ValidateSet("check", "set", "hash")][string]$Cmd,
-    [Parameter(Position = 1)][string]$Arg = ""
+    [Parameter(Mandatory, Position = 0)][ValidateSet("check", "check-source", "check-manifests", "set", "set-source", "hash")][string]$Cmd,
+    [Parameter(Position = 1)][string]$Arg = "",
+    [string]$Root = (Split-Path $PSScriptRoot -Parent)
 )
 $ErrorActionPreference = "Stop"
-$root = Split-Path $PSScriptRoot -Parent
 $cargoFiles = "crates/hytte/Cargo.toml", "crates/proto/Cargo.toml"
 $lock = Join-Path $root "Cargo.lock"
 $manifest = Join-Path $root "manifests/winget/Hytte.Hytte.yaml"
@@ -55,28 +57,46 @@ function Get-Versions {
 }
 
 switch ($Cmd) {
-    "check" {
+    { $_ -in "check", "check-source", "check-manifests" } {
         $v = Get-Versions
         $want = $v["crates/hytte/Cargo.toml"]
+        $sourceKeys = @($cargoFiles) + @("Cargo.lock (hytte)", "Cargo.lock (hytte-proto)")
+        $entries = @($v.GetEnumerator())
+        if ($Cmd -eq "check-source") {
+            $entries = $entries | Where-Object Key -in $sourceKeys
+        } elseif ($Cmd -eq "check-manifests") {
+            $want = $v["scoop version"]
+            $entries = $entries | Where-Object Key -notin $sourceKeys
+        }
         if ($Arg) { $want = $Arg.TrimStart("v") }
-        $bad = @($v.GetEnumerator() | Where-Object { $_.Value -ne $want })
+        if ($want -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid version: $want" }
+        $bad = @($entries | Where-Object { $_.Value -ne $want })
         $hashes = @()
-        foreach ($h in [regex]::Matches((Get-Raw $manifest), '(?m)^\s*InstallerSha256:\s*([^\r\n]+)')) {
-            $hashes += [pscustomobject]@{ Name = "winget InstallerSha256"; Value = $h.Groups[1].Value.Trim() }
-        }
-        foreach ($h in [regex]::Matches((Get-Raw $bucket), '"hash":\s*"([^"]*)"')) {
-            $hashes += [pscustomobject]@{ Name = "scoop hash"; Value = $h.Groups[1].Value.Trim() }
-        }
-        foreach ($h in $hashes) {
-            if ($h.Value -notmatch '^[0-9A-Fa-f]{64}$') { $bad += [pscustomobject]@{ Name = $h.Name; Value = "'$($h.Value)' is not a SHA-256" } }
+        if ($Cmd -ne "check-source") {
+            $expectedCount = if ($Cmd -eq "check") { 14 } else { 10 }
+            if (@($entries).Count -ne $expectedCount) {
+                throw "The manifests must declare x64 and ARM64 download URLs."
+            }
+            foreach ($h in [regex]::Matches((Get-Raw $manifest), '(?m)^\s*InstallerSha256:\s*([^\r\n]+)')) {
+                $hashes += [pscustomobject]@{ Name = "winget InstallerSha256"; Value = $h.Groups[1].Value.Trim() }
+            }
+            foreach ($h in [regex]::Matches((Get-Raw $bucket), '"hash":\s*"([^"]*)"')) {
+                $hashes += [pscustomobject]@{ Name = "scoop hash"; Value = $h.Groups[1].Value.Trim() }
+            }
+            foreach ($h in $hashes) {
+                if ($h.Value -notmatch '^[0-9A-Fa-f]{64}$' -or ($Cmd -eq "check-manifests" -and $h.Value -eq $placeholder)) {
+                    $bad += [pscustomobject]@{ Name = $h.Name; Value = "'$($h.Value)' is not a published SHA-256" }
+                }
+            }
+            if ($hashes.Count -ne 4) { throw "The manifests must declare four SHA-256 digests." }
         }
         if ($bad.Count) {
             $bad | ForEach-Object { Write-Host ("  {0}: {1}   (want {2})" -f $_.Name, $_.Value, $want) }
-            throw "the version is not the same everywhere (see above); run scripts/version.ps1 set <version>"
+            throw "Version or manifest validation failed (see above)."
         }
-        Write-Host "version $want is consistent in $($v.Count) places"
+        Write-Host "version $want is consistent in $(@($entries).Count) places"
     }
-    "set" {
+    { $_ -in "set", "set-source" } {
         $new = $Arg.TrimStart("v")
         if ($new -notmatch '^\d+\.\d+\.\d+$') { throw "give a version like 1.4.0" }
         foreach ($f in $cargoFiles) {
@@ -88,6 +108,10 @@ switch ($Cmd) {
             $l = [regex]::Replace($l, (Lock-Pattern $c), "`${1}$new`${3}")
         }
         Set-Raw $lock $l
+        if ($Cmd -eq "set-source") {
+            Write-Host "source version set to $new"
+            break
+        }
         $m = Get-Raw $manifest
         $m = [regex]::Replace($m, '(?m)^(PackageVersion:\s*)[^\r\n]+', "`${1}$new")
         $m = [regex]::Replace($m, $zipUrl, "/download/v$new/hytte-$new-`${3}.zip")

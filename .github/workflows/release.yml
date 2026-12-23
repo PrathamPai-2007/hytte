@@ -1,143 +1,180 @@
-name: release
+﻿name: release
 on:
   push:
     tags: ["v*"]
-  # Manual release: GitHub creates the tag at the chosen commit when the release is published.
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag, e.g. v1.0.0"
+        description: Existing release tag, e.g. v1.13.0
         required: true
-      dry_run:
-        description: "Build and check everything, but publish nothing and commit nothing"
+        type: string
+      draft:
+        description: Upload a verified manual-download draft
         type: boolean
         default: false
+      previous_tag:
+        description: Published release to test manual replacement from
+        required: true
+        default: v1.12.2
+        type: string
+
 permissions:
   contents: read
-env:
-  HYTTE_SIGNER_SHA256: ${{ vars.HYTTE_SIGNER_SHA256 }}
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+
 jobs:
-  # The ARM64 exe is built and checked on a real ARM runner (it can't run on x64), then handed to
-  # the build job, which publishes everything together.
-  arm64:
-    runs-on: windows-11-arm
-    env:
-      # rust-toolchain.toml pins the x64 host; here the host is ARM64.
-      RUSTUP_TOOLCHAIN: stable-aarch64-pc-windows-msvc
+  source:
+    runs-on: windows-latest
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      commit: ${{ steps.resolve.outputs.commit }}
+      previous_tag: ${{ steps.resolve.outputs.previous_tag }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      # The ARM image may not carry Rust.
-      - name: Rust
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: resolve
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          PREVIOUS_TAG: ${{ inputs.previous_tag }}
+        run: |
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $env:GITHUB_REF -ne 'refs/heads/main') {
+            throw 'Dispatch the release workflow from main.'
+          }
+          $tag = $env:RELEASE_TAG
+          if ($tag -cnotmatch '^v\d+\.\d+\.\d+$') { throw 'Expected a vX.Y.Z tag.' }
+          $commit = git rev-parse --verify "refs/tags/$tag^{commit}"
+          if ($LASTEXITCODE -ne 0) { throw "Release tag $tag must already exist." }
+          git merge-base --is-ancestor $commit origin/main
+          if ($LASTEXITCODE -ne 0) { throw "Tag $tag must point to a commit on main." }
+          $previous = $env:PREVIOUS_TAG
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            if ($previous -cnotmatch '^v\d+\.\d+\.\d+$' -or [version]$previous.Substring(1) -ge [version]$tag.Substring(1)) {
+              throw 'Previous release must be an older vX.Y.Z tag.'
+            }
+          }
+          @("tag=$tag", "commit=$commit", "previous_tag=$previous") >> $env:GITHUB_OUTPUT
+
+  build:
+    needs: source
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            toolchain: stable-x86_64-pc-windows-msvc
+            exe: hytte.exe
+          - arch: arm64
+            runner: windows-11-arm
+            toolchain: stable-aarch64-pc-windows-msvc
+            exe: hytte-arm64.exe
+    runs-on: ${{ matrix.runner }}
+    env:
+      RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
+      RELEASE_TAG: ${{ needs.source.outputs.tag }}
+      RELEASE_ARCH: ${{ matrix.arch }}
+      RELEASE_EXE: ${{ matrix.exe }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          path: source
+          persist-credentials: false
+      - name: Check source version
+        run: ./scripts/version.ps1 check-source $env:RELEASE_TAG -Root source
+      - name: Install Rust
         shell: pwsh
         run: |
           if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
             Invoke-WebRequest https://win.rustup.rs/aarch64 -OutFile rustup-init.exe
             ./rustup-init.exe -y --default-toolchain none --profile minimal
+            if ($LASTEXITCODE -ne 0) { throw 'rustup installation failed.' }
             Add-Content -Path $env:GITHUB_PATH -Value "$env:USERPROFILE\.cargo\bin"
             $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
           }
-          rustup toolchain install stable-aarch64-pc-windows-msvc --profile minimal
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal -c rustfmt -c clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - run: cargo test --workspace
-      - run: cargo build --release -p hytte
-      - name: Check the version it reports
-        shell: pwsh
-        run: |
-          $v = "${{ inputs.tag || github.ref_name }}".TrimStart("v")
-          $got = & target\release\hytte.exe --version
-          if ($got -ne "hytte $v") { throw "tag v$v but the ARM64 exe reports '$got'" }
-          Copy-Item target\release\hytte.exe hytte-arm64.exe
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: hytte-arm64
-          path: hytte-arm64.exe
-
-  build:
-    needs: arm64
-    # Publishing the release needs write access; the other steps don't use it.
-    permissions:
-      contents: write
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      # Before spending a build: the tag, both Cargo.toml files, Cargo.lock, the winget manifest and
-      # the Scoop manifest agree.
-      - run: ./scripts/version.ps1 check "${{ inputs.tag || github.ref_name }}"
+          workspaces: source
       - run: cargo fmt --all --check
+        working-directory: source
       - run: cargo clippy --workspace --all-targets -- -D warnings
+        working-directory: source
       - run: cargo test --workspace
+        working-directory: source
       - run: cargo build --release --workspace
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: hytte-arm64
-      - name: Sign release executables
-        if: ${{ env.HYTTE_SIGNER_SHA256 != '' }}
-        shell: pwsh
-        env:
-          HYTTE_SIGNING_PFX: ${{ secrets.HYTTE_SIGNING_PFX }}
-          HYTTE_SIGNING_PASSWORD: ${{ secrets.HYTTE_SIGNING_PASSWORD }}
-          HYTTE_SIGNING_TIMESTAMP: ${{ vars.HYTTE_SIGNING_TIMESTAMP }}
-        run: ./scripts/sign-release.ps1 target/release/hytte.exe hytte-arm64.exe
-      - name: Package
+        working-directory: source
+      - name: Smoke test and package
         shell: pwsh
         run: |
-          $v = "${{ inputs.tag || github.ref_name }}".TrimStart("v")
-          # The built exe must say the tag's version, or the in-app updater would refuse it.
-          $got = & target\release\hytte.exe --version
-          if ($got -ne "hytte $v") { throw "tag v$v but the exe reports '$got'; bump crates/hytte/Cargo.toml" }
-          Compress-Archive target\release\hytte.exe "hytte-$v-x64.zip"
-          Copy-Item target\release\hytte.exe hytte.exe
-          # The ARM64 zip holds the exe under the same name, so winget and Scoop treat both alike.
-          $arm = Join-Path $env:RUNNER_TEMP "arm"
-          New-Item -ItemType Directory $arm | Out-Null
-          Copy-Item hytte-arm64.exe (Join-Path $arm "hytte.exe")
-          Compress-Archive (Join-Path $arm "hytte.exe") "hytte-$v-arm64.zip"
-      # hytte.exe / hytte-arm64.exe on their own are what the in-app updater downloads; the zips
-      # are for people, winget and Scoop.
-      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
-        if: ${{ !inputs.dry_run }}
-        with:
-          tag_name: ${{ inputs.tag || github.ref_name }}
-          name: Hytte ${{ inputs.tag || github.ref_name }}
-          files: |
-            hytte-*-x64.zip
-            hytte-*-arm64.zip
-            hytte.exe
-            hytte-arm64.exe
-          generate_release_notes: true
-
-  # The winget and Scoop manifests need the SHA-256 of the zips that were just published. Take
-  # them from the published assets themselves (what winget and Scoop will download) and commit
-  # them to main.
-  manifests:
-    needs: build
-    if: ${{ !inputs.dry_run }}
-    # Commits the manifest hashes to main.
-    permissions:
-      contents: write
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: main
-      - name: Fill in the hashes
-        shell: pwsh
+          $exe = 'source/target/release/hytte.exe'
+          $got = & $exe --version
+          if ($got -ne "hytte $($env:RELEASE_TAG.Substring(1))") { throw "Wrong binary version: $got" }
+          ./source/scripts/smoke.ps1 -Exe $exe -SkipPerf
+          if ($LASTEXITCODE -ne 0) { throw 'Smoke test failed.' }
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item $exe "dist/$env:RELEASE_EXE"
+          $zip = "dist/hytte-$($env:RELEASE_TAG.Substring(1))-$env:RELEASE_ARCH.zip"
+          Compress-Archive -LiteralPath $exe -DestinationPath $zip
+          Expand-Archive -LiteralPath $zip -DestinationPath expanded
+          $contents = @(Get-ChildItem expanded -Force)
+          if ($contents.Count -ne 1 -or $contents[0].Name -ne 'hytte.exe' -or
+              (Get-FileHash expanded/hytte.exe).Hash -ne (Get-FileHash "dist/$env:RELEASE_EXE").Hash) {
+            throw "Archive does not contain the tested executable: $zip"
+          }
+      - name: Test manual replacement
+        if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
+          PREVIOUS_TAG: ${{ needs.source.outputs.previous_tag }}
+        run: ./scripts/manual-upgrade-smoke.ps1 -Candidate "dist/$env:RELEASE_EXE" -Tag $env:RELEASE_TAG -PreviousTag $env:PREVIOUS_TAG -Arch $env:RELEASE_ARCH -Repo $env:GITHUB_REPOSITORY -Registry source/examples/panes
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: manual-release-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+
+  draft:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.draft
+    needs: [source, build]
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ needs.source.outputs.tag }}
+      RELEASE_COMMIT: ${{ needs.source.outputs.commit }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: manual-release-*
+          merge-multiple: true
+          path: dist
+      - name: Create and verify the manual-download draft
+        shell: pwsh
         run: |
-          $tag = "${{ inputs.tag || github.ref_name }}"
-          $dir = Join-Path $env:RUNNER_TEMP "dl"
-          gh release download $tag --repo "${{ github.repository }}" --pattern "hytte-*.zip" --dir $dir
-          if ($LASTEXITCODE -ne 0) { throw "couldn't download the published zips" }
-          foreach ($zip in Get-ChildItem $dir -Filter "hytte-*.zip") { ./scripts/version.ps1 hash $zip.FullName }
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if (git status --porcelain manifests/winget bucket) {
-            git add manifests/winget/Hytte.Hytte.yaml bucket/hytte.json
-            git commit -m "manifests: hashes for $($tag.TrimStart('v'))"
-            git pull --rebase origin main
-            git push origin HEAD:main
-          } else {
-            Write-Host "the manifests already have these hashes"
+          $tag = $env:RELEASE_TAG
+          $version = $tag.Substring(1)
+          $repo = $env:GITHUB_REPOSITORY
+          $names = @('hytte.exe', 'hytte-arm64.exe', "hytte-$version-x64.zip", "hytte-$version-arm64.zip")
+          $assets = @($names | ForEach-Object { "dist/$_" })
+          $remote = gh api "repos/$repo/commits/$tag" --jq .sha
+          if ($LASTEXITCODE -ne 0 -or $remote -ne $env:RELEASE_COMMIT) { throw 'The release tag changed after the build.' }
+          $notes = 'Manual download. Quit Hytte, replace the existing executable with the matching x64 or ARM64 download, and start Hytte again. Keep the existing install filename. This release is unsigned.'
+          gh release create $tag @assets --repo $repo --verify-tag --draft --prerelease --latest=false --title "Hytte $tag (manual download)" --notes $notes
+          if ($LASTEXITCODE -ne 0) { throw 'Could not create the draft.' }
+          gh release download $tag --repo $repo --pattern '*' --dir uploaded
+          if ($LASTEXITCODE -ne 0) { throw 'Could not retrieve the draft assets.' }
+          foreach ($name in $names) {
+            if ((Get-FileHash "dist/$name").Hash -ne (Get-FileHash "uploaded/$name").Hash) {
+              throw "Draft asset digest mismatch: $name"
+            }
           }
+          Write-Host 'Draft verified. Publish as a pre-release after reviewing the notes.'

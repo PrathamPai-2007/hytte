@@ -13,8 +13,8 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      # The version must be the same in both Cargo.toml files, Cargo.lock and the winget manifest.
-      - run: ./scripts/version.ps1 check
+      - run: ./scripts/version.ps1 check-source
+      - run: ./scripts/version.ps1 check-manifests
       # The pack registry's index must match the folders it lists (hashes the installer checks).
       - run: ./scripts/pack-index.ps1 -Check
       - run: cargo fmt --all --check

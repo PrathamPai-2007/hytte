@@ -1,12 +1,10 @@
-# Cut a release: bump the version everywhere, run the checks, commit "Release X", tag vX.
-# Nothing is pushed unless you pass -Push (the tag is what starts the release workflow).
+# Prepare a manual release: bump the source version, run checks, commit and tag.
+# A tag push builds artifacts. Dispatch release.yml separately to upload a draft.
 #
 #   scripts/release.ps1 1.4.0            prepare it locally, then say what to push
 #   scripts/release.ps1 1.4.0 -Push      ...and push main and the tag
 #   scripts/release.ps1 1.4.0 -SkipChecks  skip fmt / clippy / test / release build (CI repeats them)
 #
-# After the workflow publishes, it commits the zip's SHA-256 into the winget manifest on main
-# (scripts/version.ps1 hash), so pull before the next release.
 param(
     [Parameter(Mandatory, Position = 0)][string]$Version,
     [switch]$SkipChecks,
@@ -28,7 +26,7 @@ Run { git fetch origin main --quiet }
 if ((git rev-parse HEAD) -ne (git rev-parse origin/main)) { throw "main isn't level with origin/main; pull (or push) first" }
 if (git tag -l "v$Version") { throw "tag v$Version already exists" }
 
-& "$PSScriptRoot/version.ps1" set $Version
+& "$PSScriptRoot/version.ps1" set-source $Version
 if (-not $SkipChecks) {
     Run { cargo fmt --all --check }
     Run { cargo clippy --workspace --all-targets -- -D warnings }
@@ -37,14 +35,14 @@ if (-not $SkipChecks) {
     $got = & target\release\hytte.exe --version
     if ($got -ne "hytte $Version") { throw "the built exe says '$got', not 'hytte $Version'" }
 }
-& "$PSScriptRoot/version.ps1" check "v$Version"
+& "$PSScriptRoot/version.ps1" check-source "v$Version"
 
-Run { git add -A }
+Run { git add -- Cargo.lock crates/hytte/Cargo.toml crates/proto/Cargo.toml }
 Run { git commit -m "Release $Version" }
 Run { git tag "v$Version" }
 if ($Push) {
     Run { git push origin main "v$Version" }
-    Write-Host "Pushed. Watch the release: gh run watch"
+    Write-Host "Pushed. Review the tag build, then dispatch release.yml from main with tag=v$Version and draft=true."
 } else {
-    Write-Host "Ready. To release: git push origin main v$Version"
+    Write-Host "Ready to build: git push origin main v$Version"
 }
