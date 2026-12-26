@@ -18,23 +18,23 @@ pub mod motion {
     use super::Feel;
     /// The pill growing: a touch of overshoot that settles rather than bounces.
     pub const GROW: Feel = Feel {
-        zeta: 0.86,
+        zeta: 0.91,
         period: 0.30,
     };
     /// The pill shrinking: slower and critically damped, so it eases shut.
     pub const SHRINK: Feel = Feel {
         zeta: 1.0,
-        period: 0.40,
+        period: 0.34,
     };
     /// Content arriving.
     pub const ENTER: Feel = Feel {
         zeta: 1.0,
-        period: 0.21,
+        period: 0.24,
     };
     /// Content leaving: a little quicker than it arrives, so it is out of the way.
     pub const EXIT: Feel = Feel {
         zeta: 1.0,
-        period: 0.17,
+        period: 0.19,
     };
     /// Responses to the pointer: hover, press, a toggle.
     pub const QUICK: Feel = Feel {

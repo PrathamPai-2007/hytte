@@ -39,7 +39,7 @@ impl Ui {
         self.measure_replies();
         let scene = self.model.scene(self.hover, self.sentinel());
         self.refresh_brightness(scene);
-        let size = self.model.size(scene);
+        let size = self.rend.measured_size(&self.model, scene);
         let glow = self.model.glow(scene);
         self.anim.set_scene(scene, size, glow);
         let bubble = self.model.bubble(scene);

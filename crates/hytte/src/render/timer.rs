@@ -263,7 +263,7 @@ impl Renderer {
         let width = w - if model.timer_panel { 64.0 } else { 32.0 };
         let tab = width / 3.0;
         let fg = self.fg();
-        self.fill_rr(16.0, 11.0, width, 30.0, 9.0, self.cc(fg, 0.075));
+        self.surface(16.0, 11.0, width, 30.0, self.accent.get(), 0.0);
         let active_index = match model.timer_view {
             Countdowns => 0.0,
             Focus => 1.0,
@@ -361,6 +361,7 @@ impl Renderer {
         }
         for (index, entry) in m.countdowns.iter().enumerate() {
             let y = 93.0 + index as f32 * 27.0;
+            self.surface(10.0, y - 1.0, w - 20.0, 25.0, self.accent.get(), 0.0);
             let paused = entry.timer.paused_ms.is_some();
             let status = status_color(&entry.timer, wall);
             let label = entry
@@ -582,7 +583,7 @@ impl Renderer {
         }
         // What was held back during a focus session, said once.
         let note_y = if let Some(s) = m.focus_summary.as_ref().filter(|_| kind == Focus) {
-            if m.panes.inbox {
+            if m.panes.inbox && m.has_inbox_items() {
                 self.button(
                     s,
                     75.0,

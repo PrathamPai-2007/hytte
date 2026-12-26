@@ -360,18 +360,25 @@ pub struct InboxRow<'a> {
 }
 
 impl Model {
+    // Opening Inbox resets the view, so ignore the previous filter and focus period.
+    pub fn has_inbox_items(&self) -> bool {
+        !self.inbox.outcomes.is_empty() || self.pending_agents().next().is_some()
+    }
+
+    fn pending_agents(&self) -> impl Iterator<Item = &TaskView> {
+        self.tasks
+            .iter()
+            .filter(|t| t.is_agent() && t.needs_input() && self.visible(t))
+    }
+
     pub fn waiting_agents(&self) -> impl Iterator<Item = &TaskView> {
         self.waiting_agents_for(self.inbox.filter)
     }
 
     fn waiting_agents_for(&self, filter: InboxFilter) -> impl Iterator<Item = &TaskView> {
-        self.tasks
-            .iter()
-            .filter(|t| t.is_agent() && t.needs_input() && self.visible(t))
-            .filter(move |_| {
-                !self.inbox.focus_only
-                    && matches!(filter, InboxFilter::All | InboxFilter::Attention)
-            })
+        self.pending_agents().filter(move |_| {
+            !self.inbox.focus_only && matches!(filter, InboxFilter::All | InboxFilter::Attention)
+        })
     }
 
     pub fn inbox_filter_count(&self, filter: InboxFilter) -> usize {
@@ -513,6 +520,7 @@ mod tests {
     fn clearing_filtered_history_is_undoable_and_preserves_hidden_activity() {
         let now = Instant::now();
         let mut model = Model::default();
+        assert!(!model.has_inbox_items());
         model.download_outcome("first", std::path::Path::new("first.zip"), now);
         model.download_outcome(
             "second",
@@ -527,6 +535,7 @@ mod tests {
 
         model.inbox.filter = InboxFilter::Failed;
         assert_eq!(model.inbox_count(), 0);
+        assert!(model.has_inbox_items());
         assert_eq!(model.inbox_filter_count(InboxFilter::Downloads), 2);
         model.inbox.clear(None, now + Duration::from_secs(4));
         assert_eq!(model.inbox.all_outcomes().count(), 2);

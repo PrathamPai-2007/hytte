@@ -86,7 +86,7 @@ pub const SERVER_ROW: f32 = 36.0;
 pub const LINE_H: f32 = 14.0;
 
 /// Height of the tab strip under a pane that has neighbours.
-pub const TAB_H: f32 = 24.0;
+pub const TAB_H: f32 = 30.0;
 
 /// One app's row in the per-app volume list.
 pub const APP_ROW_H: f32 = 22.0;
@@ -117,8 +117,8 @@ pub enum UiEvent {
     Forecast(Result<crate::weather::Forecast, String>),
     /// Lyrics for the song with this key (or the lookup failed).
     Lyrics(String, Result<crate::lyrics::Lyrics, String>),
-    Media(Option<MediaInfo>),
-    MediaArt(Option<Arc<ArtBitmap>>),
+    Media(Option<MediaInfo>, Instant, &'static str),
+    MediaArt(MediaInfo, Arc<ArtBitmap>),
     Privacy(bool, bool, Option<String>),
     MicMute(bool),
     /// The default speaker: (volume 0..1, muted); None without an output device.
@@ -282,6 +282,9 @@ pub struct Model {
     pub glow_gain: f32,
     /// `[general] pill_opacity`: alpha of the pill body.
     pub body_alpha: f32,
+    pub home_tiles: [String; 3],
+    pub profile: String,
+    pub flows: std::collections::BTreeMap<String, crate::config::Flow>,
     pub cam: bool,
     pub mic: bool,
     pub privacy_app: Option<String>,

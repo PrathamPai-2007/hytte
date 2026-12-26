@@ -85,14 +85,14 @@ Hytte writes `config.toml` only to create it on first run (`config::save`), for 
 | `theme` | `"auto"` | `"dark"`, `"light"`, or `"auto"` (Windows app mode). |
 | `glow` | `false` | The border glow. Off by default since 1.9.1; `General::glow_gain()` is `glow_strength` while on, else 0. Dragging the strength slider switches it on. |
 | `glow_strength` | `1.75` (70 %) | Border glow multiplier while `glow` is on: `1.0` original, `0` none, capped at `3`. The settings slider runs 0–2.5 (shown 0–100 %). |
-| `pill_opacity` | `0.9` | Pill body opacity `0.4`–`1.0`; text and icons stay solid. |
+| `pill_opacity` | `0.95` | Pill body opacity ranges from `0.4` to `1.0`. Text and icons stay solid. |
 | `pin_button` | `true` | A pin in the tab strip keeps the pill open until clicked again (or a fullscreen app takes over). Not saved. |
 | `remember_panel` | `false` | With `start_panel = "last"`, remember the panel across restarts. |
 | `hover_delay_ms` | `200` | Rest time before the pill (or sentinel) opens; `0` = at once. |
 | `collapse_delay_ms` | `100` | How long it stays open after the pointer leaves. |
 | `open_on` | `"hover"` | `"hover"` or `"click"` (a click on the closed pill). |
 | `pill_scale` | `1.0` | Pill size, `0.7`–`1.6`. |
-| `idle_opacity` | `0.75` | The idle pill fades to this (`0.2`–`1.0`) until pointed at. |
+| `idle_opacity` | `0` | Same as open by default. Set a value from `0.2` to `1.0` for a separate idle opacity. |
 | `animation` | `"normal"` | `"calm"`, `"normal"` or `"snappy"`. |
 | `start_panel` | `"last"` | `"last"`, `"auto"` (what is happening, else Home) or `"home"`. |
 | `quiet_hours` | `""` | No sounds (agent alerts, timer alarm) in this window, e.g. `"22:00-07:00"` (may wrap midnight). Empty = never. The settings window has presets and **Custom**. |

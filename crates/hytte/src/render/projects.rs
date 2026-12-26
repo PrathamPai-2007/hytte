@@ -145,7 +145,7 @@ impl Renderer {
                     self.cc(self.fg(), 0.66),
                 );
             } else {
-                self.fill_rr(16.0, 52.0, w - 32.0, 151.0, 11.0, self.cc(self.fg(), 0.045));
+                self.surface(16.0, 52.0, w - 32.0, 151.0, self.accent.get(), 0.0);
                 self.text(
                     "Your workspaces will show up here",
                     &self.f.small_l,
@@ -187,7 +187,7 @@ impl Renderer {
         }
         for (i, row) in rows.iter().skip(first).take(PROJECT_PAGE).enumerate() {
             let y = 48.0 + row_offset + i as f32 * 42.0;
-            self.fill_rr(16.0, y, w - 32.0, 38.0, 9.0, self.cc(self.fg(), 0.05));
+            self.surface(16.0, y, w - 32.0, 38.0, self.accent.get(), 0.0);
             let width = w - if row.detach.is_some() { 200.0 } else { 125.0 };
             self.text(
                 row.label,

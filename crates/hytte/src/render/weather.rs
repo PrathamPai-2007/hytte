@@ -188,6 +188,7 @@ impl Renderer {
         let wall = crate::timer::now_ms();
         // The pane proper ends where the tab strip begins.
         let bottom = h - TAB_H;
+        self.surface(8.0, 4.0, w - 16.0, 54.0, self.accent.get(), 0.16);
         self.digits(
             &temp_text(f.now.temp, imp),
             &self.f.hero,

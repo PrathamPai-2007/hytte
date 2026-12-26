@@ -15,6 +15,12 @@ It keeps keyboard focus in your current app until you choose to type in the pill
   <img src="docs/img/inbox.png" alt="Inbox with activity filters and Clear all" width="420">
 </p>
 
+## Highlights for v1.14.0
+
+- **Personalize Home.** Save different layouts for Personal, Work and Gaming. [Explore profiles and flows](docs/profiles-and-flows.md).
+- **Adjust the pill.** Choose black Obsidian or translucent Aurora, and match idle opacity to the open pill or set it separately.
+- **Faster Spotify feedback.** The idle pill can show play and pause changes while Windows catches up.
+
 ## Highlights for v1.13.0
 
 - **Search and capture.** Press **Win + Shift + Q** to calculate or convert units inline. Convert currencies using rates fetched online, or save a note, to-do or scheduled reminder.
@@ -83,7 +89,7 @@ Point at the pill to open it. Drop a file on it to park it, or open the **Timer*
 - **[Hytte home page](https://hytte-windows.vercel.app)**
 - **[The manual](manual/README.md)**: every feature, setting and fix, in plain language.
 - **[Developer docs](docs/README.md)**: how Hytte works inside, and how to change it.
-- **[What's new in v1.13.0](docs/16-whats-new.md#1130)**
+- **[What's new in v1.14.0](docs/16-whats-new.md#1140)**
 - **[Issues](https://github.com/PrathamPai-2007/hytte/issues)**: something wrong or missing?
 
 ## License

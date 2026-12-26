@@ -421,6 +421,7 @@ struct Ui {
     welcome: Option<(crate::welcome::Tour, usize)>,
     /// GPU rebuild backoff in ms; 0 while the renderer is healthy.
     gpu_retry: u32,
+    media_timing: Option<(Instant, Instant, &'static str, bool)>,
     /// The timer alarm is playing.
     ringing: bool,
     /// The text caret is in the visible half of its blink.
@@ -442,7 +443,7 @@ struct Ui {
     /// Hash of the last screenshot shelved from the clipboard: the Snipping Tool can
     /// announce one image more than once.
     last_snip: u64,
-    /// Idle-pill dimming as drawn (1 = full), easing towards `[general] idle_opacity`.
+    /// Animated body opacity for the idle and open pill.
     dim: crate::animation::Spring,
     /// Screenshots on the shelf and when they arrived (they leave after
     /// `[shelf] screenshot_secs`).
@@ -598,7 +599,7 @@ pub fn run_windows(
                 RegisterPowerSettingNotification(HANDLE(hwnd.0), g, DEVICE_NOTIFY_WINDOW_HANDLE);
         }
 
-        let mut anim = Anim::new(120.0, 24.0);
+        let mut anim = Anim::new(f64::from(cfg.general.idle_width.clamp(96, 200)), 24.0);
         anim.reduce = reduce_motion();
         let mut ui = Ui {
             brightness: Default::default(),
@@ -678,6 +679,7 @@ pub fn run_windows(
             packs_asked: vec![],
             welcome: crate::welcome::pending().map(|t| (t, 0)),
             gpu_retry: 0,
+            media_timing: None,
             ringing: false,
             caret_on: true,
             high: None,
@@ -712,6 +714,9 @@ pub fn run_windows(
         ui.model.finish_peek = Duration::from_secs(ui.cfg.general.finish_peek_secs);
         ui.model.glow_gain = ui.cfg.general.glow_gain();
         ui.model.body_alpha = ui.cfg.general.pill_opacity.clamp(0.4, 1.0);
+        ui.model.home_tiles = ui.cfg.general.layout().map(|(_, v)| v.to_owned());
+        ui.model.profile = ui.cfg.general.profile.clone();
+        ui.model.flows = crate::config::Flow::choices(&ui.cfg);
         ui.model.task_rows = ui.cfg.general.task_rows;
         ui.model.agent_quiet = Duration::from_secs(ui.cfg.agent.quiet_after_secs);
         ui.model.pin_button = ui.cfg.general.pin_button;

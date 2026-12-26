@@ -150,6 +150,14 @@ impl Renderer {
                 RowTone::Warn => Some(AMBER),
                 RowTone::Bad => Some(RED),
             };
+            self.surface(
+                8.0,
+                y,
+                w - 16.0,
+                h - 2.0,
+                tone.unwrap_or(self.accent.get()),
+                0.0,
+            );
             let hov = match &r.action {
                 Some(a) => self.hit(
                     8.0,

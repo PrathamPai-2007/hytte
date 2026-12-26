@@ -15,7 +15,7 @@ fn screenshot_expiry_text(deadline: Instant, now: Instant) -> String {
 impl Renderer {
     // ------------------------------------------------------- tabs / ports / shelf
 
-    /// The selected pane expands into a named tab; neighbours stay as icons.
+    /// Show available panes, collapsing inactive labels when space is tight.
     pub(super) fn tab_strip(&self, fr: &Frame, w: f32, h: f32, fit: f32) {
         let (m, an) = (fr.model, fr.anim);
         let live = Panel::of(an.scene).is_some();
@@ -40,7 +40,8 @@ impl Renderer {
         }
         unsafe { self.rt.SetTransform(&mat(self.scale, self.ox.get(), 0.0)) };
         self.ca.set(a * fit);
-        let (cy, th) = (h - TAB_H / 2.0 - 2.0, 20.0);
+        // The 24 DIP strip leaves six DIPs of breathing room below it.
+        let (cy, th) = (h - TAB_H + 12.0, 20.0);
         let fg = self.fg();
         // The scene on screen, not the selection: the timer setup card is no pane at all.
         let current = |scene: Scene| Panel::of(scene).filter(|p| ps.contains(p));
@@ -54,15 +55,33 @@ impl Renderer {
             )
         };
         let label = |p: Panel| text_w(m.panel_label(p)) + 10.0;
-        // Icons squeeze together when many panes would not fit.
-        let names: f32 = ps.iter().map(|&p| label(p) * weight(p)).sum();
-        let icon = ((w - 64.0 - names) / ps.len() as f32).clamp(15.0, 26.0);
-        let total: f32 = ps.iter().map(|&p| icon + label(p) * weight(p)).sum();
+        // Keep tab targets stable when all available panes fit with labels.
+        let room = w - if m.pin_button { 92.0 } else { 64.0 };
+        let full: f32 = ps.iter().map(|&p| 26.0 + label(p)).sum();
+        let show_all = full <= room;
+        let reveal = |p| if show_all { 1.0 } else { weight(p) };
+        let names: f32 = ps.iter().map(|&p| label(p) * reveal(p)).sum();
+        let icon = ((room - names) / ps.len() as f32).clamp(15.0, 26.0);
+        let pad = if show_all {
+            ((room - full) / ps.len() as f32).min(24.0)
+        } else {
+            0.0
+        };
+        let total = names + (icon + pad) * ps.len() as f32;
         let mut x = (w - total) / 2.0;
         let mut tip = None;
+        self.fill_rr(
+            x - 3.0,
+            cy - 12.0,
+            total + 6.0,
+            24.0,
+            12.0,
+            self.cc(fg, 0.055),
+        );
         for &p in &ps {
             let k = weight(p);
-            let tab_w = icon + label(p) * k;
+            let visible = reveal(p);
+            let tab_w = icon + pad + label(p) * visible;
             let hov = self.hit(x, cy - th / 2.0, tab_w, th, Action::SelectPanel(p));
             if k > 0.01 {
                 self.fill_rr(
@@ -75,11 +94,18 @@ impl Renderer {
                 );
             } else if hov {
                 self.fill_rr(x, cy - th / 2.0, tab_w, th, th / 2.0, self.cc(fg, 0.06));
-                tip = Some((p, x + tab_w / 2.0));
+                if !show_all {
+                    tip = Some((p, x + tab_w / 2.0));
+                }
             }
             let ia = 0.42 + 0.53 * k.max(hov as u8 as f32 * 0.6);
-            self.glyph_s(panel_glyph(p), x + icon / 2.0, cy, self.cc(fg, ia));
-            if k > 0.01 {
+            self.glyph_s(
+                panel_glyph(p),
+                x + (icon + pad) / 2.0,
+                cy,
+                self.cc(mix3(fg, self.accent.get(), k), ia),
+            );
+            if visible > 0.01 {
                 unsafe {
                     self.rt.PushAxisAlignedClip(
                         &rect(x, cy - th / 2.0, tab_w - 6.0, th),
@@ -89,11 +115,11 @@ impl Renderer {
                 self.text(
                     m.panel_label(p),
                     &self.f.small_l,
-                    x + icon - 3.0,
+                    x + pad / 2.0 + icon - 3.0,
                     cy - 8.0,
                     label(p) + 4.0,
                     16.0,
-                    self.cc(fg, 0.95 * k),
+                    self.cc(fg, visible * (0.65 + 0.3 * k)),
                 );
                 unsafe { self.rt.PopAxisAlignedClip() };
             }
@@ -248,17 +274,7 @@ impl Renderer {
                     motion::QUICK,
                 )
                 .clamp(0.0, 1.0);
-            self.fill_rr(
-                x,
-                y,
-                s,
-                s,
-                11.0,
-                self.cc(
-                    mix3(self.fg(), PURPLE, selected),
-                    0.07 + 0.04 * hover * (1.0 - selected) + 0.15 * selected,
-                ),
-            );
+            self.surface(x, y, s, s, PURPLE, selected.max(hover * 0.45));
             if selected > 0.0 {
                 self.stroke_rr(
                     x + 0.5,

@@ -3,6 +3,27 @@
 use super::*;
 
 impl Renderer {
+    pub(crate) fn measured_size(&self, m: &Model, scene: Scene) -> (f64, f64) {
+        let size = m.size(scene);
+        if scene != Scene::CompactMedia {
+            return size;
+        }
+        let Some(md) = &m.media else { return size };
+        let artist = md.artist.trim();
+        let title = md.title.trim();
+        let title = if title.is_empty() { artist } else { title };
+        let mut width = self.text_width(title).ceil();
+        if !artist.is_empty() && artist != title {
+            let full = width + 5.0 + self.text_width(&format!("· {artist}")).ceil();
+            if full <= size.0 as f32 - 75.0 {
+                width = full;
+            }
+        }
+        // 42 for art and spacing, 33 for the equalizer and trailing inset.
+        let w = (width + 75.0).clamp(144.0, size.0 as f32);
+        (f64::from(w + m.compact_padding()), size.1)
+    }
+
     pub(super) fn idle(&self, fr: &Frame, w: f32, h: f32) {
         let m = fr.model;
         let chips = m.idle_badges();
@@ -11,13 +32,22 @@ impl Renderer {
             if m.timer.is_some() || !m.countdowns.is_empty() {
                 return;
             }
+            let hover = (fr.anim.hover.pos as f32).clamp(0.0, 1.0);
+            let width = 23.0 + 7.0 * hover;
+            // Fade near the top edge before the expanding panel reaches its full height.
+            let fade = ((h - 24.0) / 18.0).clamp(0.0, 1.0);
+            let ink = if self.light.get() {
+                self.fg()
+            } else {
+                [1.0; 3]
+            };
             self.fill_rr(
-                (w - lock) / 2.0 - 13.0,
-                h / 2.0 - 1.5,
-                26.0,
-                3.0,
-                1.5,
-                self.cc(self.fg(), 0.16),
+                (w - lock - width) * 0.5,
+                h.min(28.0) * 0.5 - 1.0,
+                width,
+                2.0,
+                1.0,
+                self.cc(ink, (0.40 + 0.30 * hover) * (1.0 - fade)),
             );
             return;
         }
@@ -406,7 +436,12 @@ impl Renderer {
 
     pub(super) fn art_tile(&self, x: f32, y: f32, s: f32, r: f32) {
         if let Some(bmp) = self.art.borrow().as_ref() {
-            if self.paint_bitmap(bmp, x, y, s, r) {
+            let key = tween::key("media-cover", self.art_gen.get());
+            let alpha = self.tw(key, 1.0, motion::ENTER);
+            let saved = self.ca.replace(self.ca.get() * alpha);
+            let painted = self.paint_bitmap(bmp, x, y, s, r);
+            self.ca.set(saved);
+            if painted {
                 return;
             }
         }
@@ -439,30 +474,55 @@ impl Renderer {
             return;
         };
         let (a, saved) = self.hero(
-            [8.0, 6.0, 20.0, 5.0],
+            [10.0, 4.0, 24.0, 6.0],
             [16.0, 16.0, 72.0, 12.0],
-            [8.0, h / 2.0 - 10.0, 20.0, 5.0],
+            [10.0, h / 2.0 - 12.0, 24.0, 6.0],
         );
         self.art_tile(a[0], a[1], a[2], a[3]);
         self.hero_end(saved);
-        let right = w - 14.0 - pad_r;
+        let right = w - 10.0 - pad_r;
         let (ec, ee) = self.eq_ends(w);
         let (e, saved) = self.hero(ec, ee, [right - 16.0, h / 2.0 - 7.0, 14.0, 0.0]);
         self.eq_bars(e[0], e[1], e[2], md.playing, GREEN);
         self.hero_end(saved);
-        let label = if md.artist.is_empty() {
-            md.title.clone()
+        let x = 42.0;
+        let y = h / 2.0 - 9.0;
+        let width = right - 23.0 - x;
+        if width <= 1.0 {
+            return;
+        }
+        let title = if md.title.trim().is_empty() && md.artist.trim().is_empty() {
+            "Playing…"
+        } else if md.title.trim().is_empty() {
+            md.artist.trim()
         } else {
-            format!("{} — {}", md.title, md.artist)
+            md.title.trim()
         };
-        self.text(
-            &label,
+        let artist = md.artist.trim();
+        if !artist.is_empty() && artist != title {
+            let offset = self.text_width(title).ceil() + 5.0;
+            let credit = format!("· {artist}");
+            if offset + self.text_width(&credit).ceil() <= width {
+                self.text(
+                    &credit,
+                    &self.f.body,
+                    x + offset,
+                    y,
+                    width - offset,
+                    18.0,
+                    self.cc(self.fg(), 0.68),
+                );
+            }
+        }
+        self.label(
+            title,
             &self.f.body,
-            38.0,
-            h / 2.0 - 9.0,
-            right - 16.0 - 46.0,
-            17.0,
-            self.cc(self.fg(), 0.92),
+            x,
+            y,
+            width,
+            18.0,
+            self.cc(self.fg(), 0.97),
+            self.over(x, y, width, 18.0),
         );
     }
 }

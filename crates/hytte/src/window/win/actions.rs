@@ -89,7 +89,55 @@ impl Ui {
         }
     }
 
+    // Automatic flows never start another timer or navigate away from the recap.
+    pub(super) fn run_flow(&mut self, name: &str, automatic: bool) {
+        let Some(flow) = self.model.flows.get(name).cloned() else {
+            return;
+        };
+        if (automatic && flow.focus_minutes != 0)
+            || !flow.valid()
+            || (flow.focus_minutes > 0 && self.model.timer.is_some())
+        {
+            return;
+        }
+        if !flow.profile.is_empty() {
+            let Ok(Some(cfg)) = crate::config::set_text("general.profile", &flow.profile) else {
+                self.model.interrupt(
+                    Chip::new("Could not save profile", Instant::now()),
+                    Instant::now(),
+                );
+                return;
+            };
+            self.apply_config(cfg);
+        }
+        if let Some(on) = flow.awake {
+            self.model.awake = if on {
+                if flow.focus_minutes > 0 {
+                    crate::ui_state::Awake::Until(
+                        Instant::now()
+                            + std::time::Duration::from_secs(u64::from(flow.focus_minutes) * 60),
+                    )
+                } else {
+                    crate::ui_state::Awake::On
+                }
+            } else {
+                crate::ui_state::Awake::Off
+            };
+        }
+        if flow.focus_minutes > 0 {
+            self.start_timer(crate::timer::TimerKind::Focus, flow.focus_minutes);
+        }
+    }
+
     pub(super) fn run_action(&mut self, hwnd: HWND, a: Action) {
+        if matches!(
+            a,
+            Action::SelectPanel(_) | Action::OpenInbox(_) | Action::BrowsePane(_)
+        ) && self.model.typing.is_some()
+        {
+            self.model.end_typing();
+            self.kb_focus = None;
+        }
         match a {
             Action::BackupChoose(_)
             | Action::ReplayWelcome
@@ -228,7 +276,7 @@ impl Ui {
             }
             Action::DropTarget(_) => {}
             Action::OpenInbox(focus_only) => {
-                if !self.model.panes.inbox {
+                if !self.model.panes.inbox || !self.model.has_inbox_items() {
                     return;
                 }
                 self.model.timer_done = None;
@@ -409,6 +457,14 @@ impl Ui {
             }
             Action::SearchSettings(query) => crate::settings_win::open_filtered(&self.cfg, &query),
             Action::SetupHealth => crate::settings_win::open_health(&self.cfg),
+            Action::OpenProfiles => {
+                self.open_search_with(hwnd, "profile", None);
+                return;
+            }
+            Action::RunFlow(name) => {
+                self.run_flow(&name, false);
+                self.select_panel(Panel::Home);
+            }
             Action::OpenSearch => {
                 self.toggle_search(hwnd);
                 return;

@@ -2,14 +2,27 @@
 
 use super::*;
 
+pub(super) fn visible_tiles(slots: &[String; 3]) -> Vec<&str> {
+    let mut tiles = Vec::with_capacity(3);
+    for (slot, fallback) in slots.iter().zip(["mic", "awake", "search"]) {
+        let name = match slot.as_str() {
+            "hide" => continue,
+            value @ ("mic" | "awake" | "search" | "timer") => value,
+            _ => fallback,
+        };
+        if !tiles.contains(&name) {
+            tiles.push(name);
+        }
+    }
+    tiles
+}
+
 impl Renderer {
     /// Quick controls, output volume and shortcuts to the workflow panes.
     pub(super) fn exp_home(&self, fr: &Frame, w: f32, _h: f32) {
         use crate::ui_state::Awake;
         let m = fr.model;
-        let (gap, y, height) = (8.0, 12.0, 54.0);
-        let tile_width = (w - 32.0 - gap * 2.0) / 3.0;
-        let x = |i: f32| 16.0 + i * (tile_width + gap);
+        let (gap, y, height) = (9.0, 44.0, 76.0);
         let (mic_icon, mic_sub, mic_on) = if m.mic_muted {
             ('\u{F781}', "Muted", Some(RED))
         } else if m.mic {
@@ -17,18 +30,6 @@ impl Renderer {
         } else {
             ('\u{E720}', "On", None)
         };
-        self.tile(
-            x(0.0),
-            y,
-            tile_width,
-            height,
-            mic_icon,
-            "Mic",
-            mic_sub,
-            mic_on,
-            Action::ToggleMic,
-        );
-
         let awake_sub = match m.awake {
             Awake::Off => "Off".to_string(),
             Awake::On => "On".to_string(),
@@ -37,52 +38,72 @@ impl Renderer {
                 format!("{mins} min")
             }
         };
+        let tiles = visible_tiles(&m.home_tiles);
+        let width = (w - 32.0 + gap) / tiles.len().max(1) as f32 - gap;
         self.group(1);
-        self.tile(
-            x(1.0),
-            y,
-            tile_width,
-            height,
-            '\u{E890}',
-            "Awake",
-            &awake_sub,
-            m.awake.active(fr.now).then_some(ORANGE),
-            Action::CycleAwake,
-        );
-
-        self.group(2);
-        self.tile(
-            x(2.0),
-            y,
-            tile_width,
-            height,
-            '\u{E721}',
-            "Search",
-            "",
-            None,
-            Action::OpenSearch,
-        );
-
-        self.group(3);
-        self.home_audio(m, w);
-        self.group(4);
-        self.home_brightness(m, w);
-        if m.apps_open {
-            self.app_rows(m, 132.0, w);
+        for (i, name) in tiles.into_iter().enumerate() {
+            let (icon, label, sub, on, action) = match name {
+                "mic" => (mic_icon, "Mic", mic_sub, mic_on, Action::ToggleMic),
+                "awake" => (
+                    '\u{E890}',
+                    "Awake",
+                    awake_sub.as_str(),
+                    m.awake.active(fr.now).then_some(ORANGE),
+                    Action::CycleAwake,
+                ),
+                "timer" => ('\u{E916}', "Timer", "", None, Action::OpenTimer),
+                _ => ('\u{E721}', "Search", "", None, Action::OpenSearch),
+            };
+            let x = 16.0 + i as f32 * (width + gap);
+            if self.pressed.get() && self.over(x, y, width, height) {
+                self.stroke_rr(
+                    x - 1.0,
+                    y - 1.0,
+                    width + 2.0,
+                    height + 2.0,
+                    R_CARD + 1.0,
+                    self.cc(self.accent.get(), 0.75),
+                    1.5,
+                    false,
+                );
+            }
+            self.tile(x, y, width, height, icon, label, sub, on, action);
         }
-        self.group(5);
-        self.home_shortcuts(m, w, 136.0 + m.apps_h() as f32);
+        let controls = y + m.home_tiles_height();
+        self.group(3);
+        self.fill_rr(
+            16.0,
+            controls,
+            w - 32.0,
+            72.0,
+            R_CARD,
+            self.cc(self.fg(), 0.055),
+        );
+        self.line(
+            (55.0, controls + 36.0),
+            (w - 32.0, controls + 36.0),
+            self.cc(self.fg(), 0.075),
+            1.0,
+        );
+        self.home_audio(m, w, controls + 4.0);
+
+        self.home_brightness(m, w, controls + 40.0);
+        if m.apps_open {
+            self.app_rows(m, controls + 74.0, w);
+        }
+        self.group(0);
+        self.home_shortcuts(m, w, 8.0);
     }
 
     const CONTROL_X: f32 = 119.0;
-    const CONTROL_RIGHT: f32 = 83.0;
+    const CONTROL_RIGHT: f32 = 89.0;
     const ICON_X: f32 = 33.0;
     // Compensate for the Segoe glyph bearings so the visible icons share a center.
     const SPEAKER_X: f32 = Self::ICON_X + 0.75;
     const MUTED_X: f32 = Self::ICON_X - 0.25;
 
-    fn home_audio(&self, m: &Model, w: f32) {
-        let (y, cy) = (74.0, 89.0);
+    fn home_audio(&self, m: &Model, w: f32, y: f32) {
+        let cy = y + 15.0;
         let (track_x, track_w) = (Self::CONTROL_X, w - Self::CONTROL_X - Self::CONTROL_RIGHT);
         if let Some((volume, muted)) = m.speaker {
             let icon = if muted {
@@ -138,7 +159,7 @@ impl Renderer {
             self.text(
                 &percent,
                 &self.f.small_r,
-                w - 80.0,
+                w - 86.0,
                 y,
                 38.0,
                 30.0,
@@ -174,7 +195,7 @@ impl Renderer {
 
         let chevron = if m.apps_open { '\u{E70E}' } else { '\u{E70D}' };
         self.round_btn(
-            w - 23.0,
+            w - 32.0,
             cy,
             11.0,
             if m.apps_open { BLUE } else { self.fg() },
@@ -183,8 +204,8 @@ impl Renderer {
         );
     }
 
-    fn home_brightness(&self, m: &Model, w: f32) {
-        let (y, cy, x) = (106.0, 118.0, Self::CONTROL_X);
+    fn home_brightness(&self, m: &Model, w: f32, y: f32) {
+        let (cy, x) = (y + 12.0, Self::CONTROL_X);
         let width = w - x - Self::CONTROL_RIGHT;
         self.glyph(
             '\u{E706}',
@@ -216,7 +237,7 @@ impl Renderer {
             self.text(
                 &format!("{level}%"),
                 &self.f.small_r,
-                w - 80.0,
+                w - 86.0,
                 y,
                 38.0,
                 24.0,
@@ -241,28 +262,38 @@ impl Renderer {
     }
 
     fn home_shortcuts(&self, m: &Model, w: f32, y: f32) {
+        let profile = match m.profile.as_str() {
+            "work" => "Work",
+            "gaming" => "Gaming",
+            _ => "Personal",
+        };
         let links = [
             (
                 "Inbox",
                 '\u{E715}',
                 Action::OpenInbox(false),
                 m.panes.inbox,
-                m.inbox_count() > 0,
+                m.has_inbox_items(),
             ),
+            (profile, '\u{E77B}', Action::OpenProfiles, true, true),
             ("Settings", '\u{E713}', Action::OpenConfig, true, true),
         ];
         let count = links.iter().filter(|link| link.3).count() as f32;
-        let width = (w - 32.0) / count;
-        self.line(
-            (16.0, y - 1.0),
-            (w - 16.0, y - 1.0),
-            self.cc(self.fg(), 0.10),
-            1.0,
+        let width = 86.0;
+        let start = w - 12.0 - width * count;
+        self.text(
+            "Home",
+            &self.f.big,
+            18.0,
+            y,
+            start - 20.0,
+            28.0,
+            self.cc(self.fg(), 1.0),
         );
         for (i, (label, glyph, action, _, enabled)) in
             links.into_iter().filter(|link| link.3).enumerate()
         {
-            let x = 16.0 + i as f32 * width;
+            let x = start + i as f32 * width;
             let (hover, pressed, saved) = if enabled {
                 let (_, hover, pressed, saved) =
                     self.press(x + 2.0, y + 2.0, width - 4.0, 24.0, action);
@@ -299,7 +330,7 @@ impl Renderer {
                 24.0,
                 self.cc(self.fg(), text_alpha),
             );
-            if label == "Inbox" && enabled && m.inbox.unread {
+            if label == "Inbox" && m.inbox.unread {
                 self.circle(
                     content_x + 13.0,
                     y + 8.0,
@@ -387,6 +418,7 @@ impl Renderer {
         } else {
             self.fg()
         };
+        self.surface(12.0, 8.0, w - 24.0, 54.0, col, 0.1);
         // A big battery: outline, nub, charge, and a bolt while plugged in.
         let (ix, iy, iw, ih) = (22.0, 22.0, 40.0, 21.0);
         self.stroke_rr(ix, iy, iw, ih, 6.0, self.cc(self.fg(), 0.55), 1.6, false);
@@ -476,6 +508,35 @@ impl Renderer {
                 sh,
                 self.cc(self.fg(), if on { 1.0 } else { 0.7 }),
             );
+        }
+    }
+}
+
+#[test]
+fn home_slots_preserve_order_and_allow_hiding_all() {
+    assert_eq!(
+        visible_tiles(&["timer", "hide", "mic"].map(String::from)),
+        ["timer", "mic"]
+    );
+    assert_eq!(
+        visible_tiles(&["awake", "awake", "bad"].map(String::from)),
+        ["awake", "search"]
+    );
+    let mut model = Model::default();
+    assert_eq!(model.home_tiles_height(), 86.0);
+    model.home_tiles = ["hide"; 3].map(String::from);
+    assert!(visible_tiles(&model.home_tiles).is_empty());
+    assert_eq!(model.home_tiles_height(), 0.0);
+}
+
+impl Action {
+    pub(crate) fn home_tile(&self) -> Option<&'static str> {
+        match self {
+            Self::ToggleMic => Some("mic"),
+            Self::CycleAwake => Some("awake"),
+            Self::OpenSearch => Some("search"),
+            Self::OpenTimer => Some("timer"),
+            _ => None,
         }
     }
 }

@@ -2,6 +2,15 @@
 
 What changed in each version, newest first. Each version ends with a short note for people who change Hytte.
 
+## 1.14.0
+
+- **Home adapts to your routine.** Save layouts for Personal, Work and Gaming. Hide all three slots to collapse the row. Inbox stays disabled while empty.
+- **Start a flow from search.** Press **Win + Shift + Q** to find Deep work, Quick focus or Take a break. [Home profiles and flows](profiles-and-flows.md)
+- **Preview changes in Settings.** Try black Obsidian or translucent Aurora and choose separate open and idle opacity. New installs default to 95% for both.
+- **Faster media feedback.** Hytte can pick up Spotify play and pause changes from its window title while Windows updates playback status. Album art loads independently.
+
+For contributors, the Spotify fallback is in `media.rs`. It uses a temporary override after a window title change.
+
 ## 1.13.2
 
 - **Automatic updates are back.** Install this version manually once. Future releases can install automatically while your PC is idle. Hytte verifies a signed update manifest and the downloaded executable's SHA-256 digest before restarting. [Updating Hytte](../manual/08-updates-and-troubleshooting.md#updating)

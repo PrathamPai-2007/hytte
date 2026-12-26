@@ -129,12 +129,21 @@ impl Renderer {
         } else {
             1.0
         };
+        // Soften wallpaper contrast behind the single line of track information.
+        let media = if an.scene == Scene::CompactMedia {
+            an.content()
+        } else if an.prev == Scene::CompactMedia {
+            an.out()
+        } else {
+            0.0
+        };
+        let opacity = fr.model.body_alpha;
         let p = BgPaint {
             g: &g,
             h,
             gl,
             rgb: an.glow_rgb,
-            body_alpha: fr.model.body_alpha,
+            body_alpha: opacity + (1.0 - opacity) * opacity * media,
             hover: an.hover.pos as f32,
             // Open panes cast a soft shadow, growing in as the pill opens. Not through a body
             // you can see through: it would darken the inside.
@@ -336,7 +345,7 @@ impl Renderer {
             let rim = self.grad(
                 Grad::Rim,
                 [fg[0], fg[1], fg[2], self.light.get() as u8 as f32],
-                &[(0.0, fg, 0.06), (1.0, fg, 0.22)],
+                &[(0.0, fg, 0.05), (0.72, fg, 0.11), (1.0, fg, 0.24)],
             );
             match rim {
                 Some(b) => {
@@ -452,12 +461,7 @@ impl Renderer {
         }
         let m = fr.model;
         let lock = if m.mic_muted { LOCK_W } else { 0.0 };
-        let pad_r = lock
-            + if m.privacy_active() {
-                12.0 + 14.0 * (m.cam as u8 + m.mic as u8) as f32
-            } else {
-                0.0
-            };
+        let pad_r = m.compact_padding();
         let fit = ((h - 14.0) / 10.0).clamp(0.0, 1.0);
         // Keyboard mode: the scene and its tabs sit above a line of key hints.
         let hint = if m.keyboard && crate::ui_state::hinted(an.scene) {
@@ -508,7 +512,10 @@ impl Renderer {
             }
             // dt = 0: progress smoothing already advances once this frame, in the live scene.
             let old = Frame { dt: 0.0, ..*fr };
+            // Keep the same group offsets when an arriving pane becomes outgoing.
+            self.stagger.set(Some((s.alpha, fit, s.dx, s.dy)));
             self.content(&old, s.scene, w, h, pad_r);
+            self.stagger.set(None);
             unsafe { self.rt.PopAxisAlignedClip() };
             self.hits.borrow_mut().truncate(n);
             self.mouse.set(mouse);
@@ -516,6 +523,7 @@ impl Renderer {
         self.tab_strip(fr, w, h, fit);
         if m.panes.inbox
             && m.inbox.unread
+            && m.has_inbox_items()
             && Panel::of(an.scene)
                 .is_some_and(|p| !matches!(p, Panel::Home | Panel::Inbox | Panel::Search))
             && w > 340.0
@@ -578,6 +586,48 @@ impl Renderer {
 
     /// Body of one scene (and its tab strip), in pill-local coordinates.
     pub(super) fn content(&self, fr: &Frame, scene: Scene, w: f32, h: f32, pad_r: f32) {
+        let inset = scene.header_height();
+        if inset == 0.0 {
+            return self.pane_body(fr, scene, w, h, pad_r);
+        }
+        let Some(panel) = Panel::of(scene) else {
+            return;
+        };
+        let mut saved = Matrix3x2::default();
+        unsafe { self.rt.GetTransform(&mut saved) };
+        let mut translated = saved;
+        translated.M32 += inset * self.scale;
+        let origin = self.oy.replace(inset);
+        unsafe { self.rt.SetTransform(&translated) };
+        self.pane_body(fr, scene, w, (h - inset).max(0.0), pad_r);
+        self.oy.set(origin);
+        unsafe { self.rt.SetTransform(&saved) };
+        self.group(0);
+        let accent = self.accent.get();
+        self.circle(29.0, 22.0, 13.0, self.cc(accent, 0.18));
+        self.glyph(panel_glyph(panel), 29.0, 22.0, 14.0, self.cc(accent, 1.0));
+        self.text(
+            fr.model.panel_label(panel),
+            &self.f.big,
+            51.0,
+            9.0,
+            w - 150.0,
+            26.0,
+            self.cc(self.fg(), 1.0),
+        );
+        if !fr.model.timer_panel {
+            self.round_btn(
+                w - 30.0 - pad_r,
+                22.0,
+                13.0,
+                accent,
+                Action::OpenSearch,
+                |x, y, c| self.glyph('\u{E721}', x, y, 13.0, c),
+            );
+        }
+    }
+
+    fn pane_body(&self, fr: &Frame, scene: Scene, w: f32, h: f32, pad_r: f32) {
         let empty = match scene {
             Scene::ExpMedia if fr.model.media.is_none() => Some("Nothing is playing"),
             Scene::ExpShelf if fr.model.shelf.is_empty() && !fr.model.clips_shown() => {
@@ -701,7 +751,7 @@ impl Renderer {
 
     /// The equaliser's spot in compact media (pill height 32) and in the media pane.
     pub(super) fn eq_ends(&self, w: f32) -> ([f32; 4], [f32; 4]) {
-        let right_c = w - 14.0 - self.pad_r.get();
+        let right_c = w - 10.0 - self.pad_r.get();
         (
             [right_c - 16.0, 16.0 - 7.0, 14.0, 0.0],
             [w - 16.0 - 18.0, 18.0, 14.0, 0.0],

@@ -3,6 +3,27 @@
 use super::*;
 
 impl Renderer {
+    /// Raised pane surface. The tint keeps the same contrast hierarchy in both themes.
+    pub(super) fn surface(&self, x: f32, y: f32, w: f32, h: f32, tint: [f32; 3], emphasis: f32) {
+        if w < 2.0 || h < 2.0 {
+            return;
+        }
+        let r = (h * 0.32).min(R_CARD);
+        let e = emphasis.clamp(0.0, 1.0);
+        let tone = mix3(self.fg(), tint, 0.27 + 0.54 * e);
+        self.fill_rr(x, y, w, h, r, self.cc(tone, 0.075 + 0.10 * e));
+        self.stroke_rr(
+            x + 0.5,
+            y + 0.5,
+            w - 1.0,
+            h - 1.0,
+            r - 0.5,
+            self.cc(tone, 0.055 + 0.22 * e),
+            1.0,
+            false,
+        );
+    }
+
     // ---------------------------------------------------------------- helpers
 
     /// A vertical gradient brush from cache `slot`, rebuilt only when `key` changes. Its end
@@ -243,8 +264,10 @@ impl Renderer {
         unsafe { self.rt.FillEllipse(&e, self.solid(c)) };
     }
 
-    /// A Segoe Fluent Icons glyph centred on (cx, cy) in a square box of side `s`.
+    /// Keep the 16 DIP icon and its antialiased edges inside the text clip,
+    /// even when the caller supplies a smaller nominal box.
     pub(super) fn glyph(&self, cp: char, cx: f32, cy: f32, s: f32, c: D2D1_COLOR_F) {
+        let s = s.max(20.0);
         let mut b = [0u8; 4];
         self.text(
             cp.encode_utf8(&mut b),
@@ -580,7 +603,7 @@ impl Renderer {
     }
 
     /// Register a pressable region and ease its hover and press (0..1 each). What is drawn
-    /// until `unpress` is scaled about the box's centre: in by 6 % while it is held, and back
+    /// until `unpress` is scaled about the box's centre: in by 3.5 % while it is held, and back
     /// with a touch of spring when it is let go. Returns (hovered, hover, press, what `unpress`
     /// restores).
     pub(super) fn press(
@@ -597,7 +620,7 @@ impl Renderer {
         let hv = self.tw(tween::key("hover", id), hov as u8 as f32, motion::QUICK);
         let feel = if down { motion::QUICK } else { motion::POP };
         let p = self.tw(tween::key("press", id), down as u8 as f32, feel);
-        let saved = self.scale_about(x + w / 2.0, y + h / 2.0, 1.0 - 0.06 * p);
+        let saved = self.scale_about(x + w / 2.0, y + h / 2.0, 1.0 - 0.035 * p);
         (hov, hv, p, saved)
     }
 
@@ -650,8 +673,19 @@ impl Renderer {
     ) {
         // Pressed in: a touch smaller and brighter while the button is held.
         let (_, hv, p, saved) = self.press(x, y, w, h, action);
-        let a = 0.13 + 0.13 * hv + 0.10 * p;
-        self.fill_rr(x, y, w, h, h / 2.0, self.cc(accent, a));
+        let a = 0.11 + 0.13 * hv + 0.08 * p;
+        let radius = (h * 0.34).min(10.0);
+        self.fill_rr(x, y, w, h, radius, self.cc(accent, a));
+        self.stroke_rr(
+            x + 0.5,
+            y + 0.5,
+            w - 1.0,
+            h - 1.0,
+            radius - 0.5,
+            self.cc(accent, 0.10 + 0.16 * hv),
+            1.0,
+            false,
+        );
         self.text(
             label,
             &self.f.btn,
@@ -676,7 +710,14 @@ impl Renderer {
         action: Action,
     ) {
         let (_, hv, _, saved) = self.press(x, y, w, h, action);
-        self.fill_rr(x, y, w, h, h / 2.0, self.cc(accent, 0.86 + 0.14 * hv));
+        self.fill_rr(
+            x,
+            y,
+            w,
+            h,
+            (h * 0.34).min(10.0),
+            self.cc(accent, 0.92 + 0.08 * hv),
+        );
         self.text(
             label,
             &self.f.btn,
@@ -908,7 +949,7 @@ impl Renderer {
             w,
             h,
             R_CARD,
-            self.cc(self.fg(), (0.06 + 0.05 * hv) * (1.0 - k)),
+            self.cc(mix3(self.fg(), BLUE, 0.28), (0.085 + 0.07 * hv) * (1.0 - k)),
         );
         if k > 0.004 {
             self.fill_rr(x, y, w, h, R_CARD, self.cc(c, (0.22 + 0.08 * hv) * k));
@@ -923,37 +964,36 @@ impl Renderer {
                 false,
             );
         }
-        let ic = mix3(self.fg(), c, k);
+        let tint = mix3(self.accent.get(), c, k);
+        let cx = x + 26.0;
+        let cy = y + 25.0;
+        self.circle(cx, cy, 15.0 + hv, self.cc(tint, 0.18 + 0.09 * hv));
+        self.glyph(icon, cx, cy, 16.0, self.cc(tint, 1.0));
+        self.text(
+            label,
+            &self.f.title,
+            x + 12.0,
+            y + h - 29.0,
+            w - 24.0,
+            20.0,
+            self.cc(self.fg(), 0.98),
+        );
         if sub.is_empty() {
-            self.glyph_l(icon, x + w / 2.0, y + 20.0, self.cc(ic, 0.95));
-            self.text(
-                label,
-                &self.f.btn,
-                x,
-                y + 34.0,
-                w,
-                14.0,
-                self.cc(self.fg(), 0.95),
+            self.glyph_s(
+                '\u{E76C}',
+                x + w - 18.0,
+                cy,
+                self.cc(self.fg(), 0.46 + hv * 0.4),
             );
         } else {
-            self.glyph_l(icon, x + w / 2.0, y + 17.0, self.cc(ic, 0.95));
-            self.text(
-                label,
-                &self.f.btn,
-                x,
-                y + 29.0,
-                w,
-                13.0,
-                self.cc(self.fg(), 0.95),
-            );
             self.text(
                 sub,
-                &self.f.small_c,
-                x,
-                y + 41.0,
-                w,
-                12.0,
-                self.cc(mix3(self.fg(), c, k), 0.68 + 0.27 * k),
+                &self.f.small_r,
+                x + 44.0,
+                cy - 10.0,
+                w - 55.0,
+                20.0,
+                self.cc(mix3(self.fg(), c, k), 0.72 + k * 0.28),
             );
         }
         self.unpress(saved);

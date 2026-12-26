@@ -281,6 +281,14 @@ pub fn move_pane(order: &str, key: &str, dir: i8) -> String {
 }
 
 impl Model {
+    pub fn home_tiles_height(&self) -> f32 {
+        if self.home_tiles.iter().all(|slot| slot == "hide") {
+            0.0
+        } else {
+            86.0
+        }
+    }
+
     /// The second activity to show as a bubble next to a compact scene, if any: the timer
     /// first, then playing music beside a task. Expanded scenes show these as panels instead.
     pub fn bubble(&self, scene: Scene) -> Option<Bubble> {
@@ -312,7 +320,7 @@ impl Model {
                 Panel::Todo => self.panes.todo,
                 Panel::Weather => self.panes.weather,
                 Panel::Ask => self.ask_shown(),
-                Panel::Inbox => self.panes.inbox,
+                Panel::Inbox => self.panes.inbox && self.has_inbox_items(),
                 Panel::Script(i) => {
                     usize::from(i) < self.scripts.len() && self.panes.script_on(usize::from(i))
                 }
@@ -529,6 +537,7 @@ impl Model {
     /// The pill's size for `scene`, with room for the key hints in keyboard mode.
     pub fn size(&self, scene: Scene) -> (f64, f64) {
         let (w, h) = self.scene_size(scene);
+        let h = h + scene.header_height() as f64;
         if self.keyboard && hinted(scene) {
             (w, h + KB_HINT_H as f64)
         } else {
@@ -548,6 +557,15 @@ impl Model {
         }
     }
 
+    pub(crate) fn compact_padding(&self) -> f32 {
+        let lock = if self.mic_muted { LOCK_W } else { 0.0 };
+        lock + if self.privacy_active() {
+            12.0 + 14.0 * (self.cam as u8 + self.mic as u8) as f32
+        } else {
+            0.0
+        }
+    }
+
     pub(super) fn scene_size(&self, scene: Scene) -> (f64, f64) {
         let tab = if Panel::of(scene).is_some() && self.tabs() {
             TAB_H as f64
@@ -559,7 +577,7 @@ impl Model {
             Scene::Idle => {
                 let chips = self.idle_badges();
                 let idle_width = match self.idle_width {
-                    0 => 120.0,
+                    0 => 96.0,
                     width => f64::from(width.clamp(96, 200)),
                 };
                 let w = match (chips, self.privacy_active()) {
@@ -572,8 +590,11 @@ impl Model {
             Scene::CompactTask => (292.0, 32.0),
             Scene::CompactMedia => (240.0, 32.0),
             // Each pane leaves 12 px between its last element and the tab strip.
-            Scene::ExpMedia => (380.0, 136.0 + tab),
-            Scene::ExpHome => (380.0, 166.0 + tab + self.apps_h()),
+            Scene::ExpMedia => (380.0, 151.0 + tab),
+            Scene::ExpHome => (
+                380.0,
+                128.0 + f64::from(self.home_tiles_height()) + tab + self.apps_h(),
+            ),
             Scene::ExpPower => (380.0, 112.0 + tab),
             Scene::ExpNudge => (360.0, 56.0),
             Scene::ExpNotes | Scene::ExpTodo => (380.0, self.jot_h(scene) + tab),
@@ -755,5 +776,20 @@ impl Model {
             || (scene == Scene::ExpAi && self.ai_card.as_ref().is_some_and(|c| c.reply.busy))
             || (self.media.as_ref().is_some_and(|m| m.playing)
                 && matches!(scene, Scene::CompactMedia | Scene::ExpMedia))
+    }
+}
+
+impl Scene {
+    /// Space above panes whose first control used to start at the top edge.
+    pub(crate) fn header_height(self) -> f32 {
+        match self {
+            Self::ExpTimer
+            | Self::ExpPower
+            | Self::ExpNotes
+            | Self::ExpTodo
+            | Self::ExpWeather
+            | Self::ExpAsk => 34.0,
+            _ => 0.0,
+        }
     }
 }

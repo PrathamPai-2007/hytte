@@ -36,8 +36,14 @@ impl Renderer {
         if fr.model.lyrics_open {
             return self.lyrics_page(fr, md, w, h);
         }
+        let tint = fr
+            .model
+            .art_accent
+            .filter(|_| fr.model.adaptive_glow && !self.light.get())
+            .unwrap_or(self.accent.get());
+        self.surface(9.0, 9.0, w - 18.0, 87.0, tint, 0.24);
         let (a, saved) = self.hero(
-            [8.0, 6.0, 20.0, 5.0],
+            [10.0, 4.0, 24.0, 6.0],
             [16.0, 16.0, 72.0, 12.0],
             [16.0, 16.0, 72.0, 12.0],
         );

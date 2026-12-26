@@ -63,7 +63,7 @@ When adding a feature, don't add a row here without good reason.
 | Calendar watcher (opt-in) | on a store change or when the next event starts (≤ every 30 min) | Reads the next 24 hours. |
 | Mic watcher | on a mute or device callback; 60 s safety timeout | Reads cached endpoints; re-enumerates only after a device change. |
 | Power watcher | on a power broadcast or mode callback; 5 min safety timeout | `GetSystemPowerStatus`; on laptops two IOCTLs on the cached battery device. |
-| Privacy / media watchers | on registry change / WinRT event; 10 s / 30 s safety timeouts | |
+| Privacy / media watchers | on registry change / WinRT event; 10 s privacy timeout, 250 ms media checks (350 ms without a session) | |
 | Config watcher | on a file change in `%APPDATA%\Hytte` | Reads `config.toml`; `shelf.json` / `timer.json` writes also wake it. |
 | Pane packs watcher | on a change under `%APPDATA%\Hytte\panes` | Blocks on a directory notification; after one, a 300 ms settle and a rescan of the pack folders; the UI hears of it only if a pack changed. |
 | Script pane commands (`T_SCRIPT`) | the shown pane's `every` (30 s at least), **only while that pane is open**; plus once at start | One short-lived EcoQoS thread per run, 10 s at most. A pane you are not looking at never runs again. Nothing runs paused or in game mode. |

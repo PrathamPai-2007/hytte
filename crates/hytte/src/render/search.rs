@@ -101,6 +101,8 @@ fn currency_result(model: &Model, query: Result<CurrencyQuery, CurrencyError>) -
 
 fn category(action: &Action) -> (&'static str, &str) {
     match action {
+        Action::Set("general.profile", _) => ("actions", "Switch Home layout"),
+        Action::RunFlow(_) => ("actions", "Flow"),
         Action::Projects(_) => ("projects", "Project · Open"),
         Action::ProjectCreate => ("projects", "Project · Choose folder"),
         Action::CopyText(_) => ("notes", "Kept note · Copy text"),
@@ -110,6 +112,10 @@ fn category(action: &Action) -> (&'static str, &str) {
         Action::CountdownStart(Some(_)) => ("actions", "Start a named countdown"),
         Action::SearchCalculation(Some(_)) => ("actions", "Copy result"),
         Action::SearchCalculation(None) => ("actions", "Check the query"),
+        Action::SearchExample("profile") => ("actions", "Personal, Work or Gaming"),
+        Action::SearchExample("flow") => {
+            ("actions", "Combine a layout, focus timer and Keep Awake")
+        }
         Action::SearchExample(input) => ("actions", input),
         Action::SearchCurrency(_, detail) => ("actions", detail),
         Action::SearchStatus(detail) => ("actions", detail),
@@ -276,6 +282,36 @@ pub(crate) fn results(m: &Model) -> Vec<ResultRow> {
     let (filter, raw) = split_filter(m.search_edit.text());
     let input = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     let query = input.to_lowercase();
+    if filter.is_empty() && m.search_reminder_target.is_none() && query == "tools" {
+        let mut rows = vec![
+            ResultRow {
+                label: "Switch profile".into(),
+                action: Action::SearchExample("profile"),
+            },
+            ResultRow {
+                label: "Run a flow".into(),
+                action: Action::SearchExample("flow"),
+            },
+        ];
+        for p in m
+            .available_panes()
+            .filter(|p| !matches!(p, Panel::Home | Panel::Inbox | Panel::Shelf | Panel::Search))
+        {
+            rows.push(ResultRow {
+                label: m.panel_label(p).to_owned(),
+                action: Action::BrowsePane(p),
+            });
+        }
+        rows.push(ResultRow {
+            label: "Projects".into(),
+            action: Action::Projects(None),
+        });
+        rows.push(ResultRow {
+            label: "Settings".into(),
+            action: Action::OpenConfig,
+        });
+        return rows;
+    }
     let words: Vec<_> = query.split_whitespace().collect();
     let actions_allowed = filter.is_empty() || filter.eq_ignore_ascii_case("actions");
     if actions_allowed {
@@ -404,7 +440,7 @@ pub(crate) fn results(m: &Model) -> Vec<ResultRow> {
             ("Save a note", Action::SearchExample("note: ")),
             ("Add a reminder", Action::SearchExample("remind in 30m ")),
         ];
-        if m.panes.inbox {
+        if m.panes.inbox && m.has_inbox_items() {
             suggestions.push(("Open Inbox", Action::OpenInbox(false)));
         }
         return suggestions
@@ -524,6 +560,45 @@ pub(crate) fn results(m: &Model) -> Vec<ResultRow> {
             },
         ));
     };
+    for (name, key) in [
+        ("Personal", "personal"),
+        ("Work", "work"),
+        ("Gaming", "gaming"),
+    ] {
+        let suffix = if m.profile == key { " (active)" } else { "" };
+        push(
+            &format!("Profile: {name}{suffix}"),
+            "switch layout profile",
+            Action::Set("general.profile", crate::config::Val::S(key)),
+        );
+    }
+    for (name, flow) in &m.flows {
+        let mut detail = Vec::new();
+        if !flow.profile.is_empty() {
+            detail.push(flow.profile.clone());
+        }
+        if flow.focus_minutes > 0 {
+            detail.push(format!("{} min focus", flow.focus_minutes));
+        }
+        if let Some(on) = flow.awake {
+            detail.push(if on {
+                "awake on".to_owned()
+            } else {
+                "awake off".to_owned()
+            });
+        }
+        let blocked = flow.focus_minutes > 0 && m.timer.is_some();
+        let action = if blocked {
+            Action::SearchStatus("Finish the active timer first")
+        } else {
+            Action::RunFlow(name.clone())
+        };
+        push(
+            &format!("Flow: {name} - {}", detail.join(", ")),
+            "run flow",
+            action,
+        );
+    }
     if m.timer.is_none() {
         for (name, minutes) in m
             .focus_presets
@@ -575,7 +650,7 @@ pub(crate) fn results(m: &Model) -> Vec<ResultRow> {
         "preferences options",
         Action::SearchSettings(String::new()),
     );
-    if m.panes.inbox {
+    if m.panes.inbox && m.has_inbox_items() {
         push("Open inbox", "activity alerts", Action::OpenInbox(false));
     }
     push("Open projects", "workspace resume", Action::Projects(None));
@@ -724,6 +799,9 @@ pub(crate) fn results(m: &Model) -> Vec<ResultRow> {
             Action::SearchAgent(task.id.clone(), task.started),
         );
     }
+    if filter.is_empty() && query == "flow" && !m.flows.is_empty() {
+        rows.retain(|(_, row)| matches!(row.action, Action::RunFlow(_) | Action::SearchStatus(_)));
+    }
     rows.sort_by_key(|(score, _)| *score);
     rows.into_iter().map(|(_, row)| row).collect()
 }
@@ -838,16 +916,13 @@ impl Renderer {
                 hover as u8 as f32,
                 motion::QUICK,
             );
-            self.fill_rr(
+            self.surface(
                 16.0,
                 y,
                 width,
                 35.0,
-                8.0,
-                self.cc(
-                    mix3(self.fg(), self.accent.get(), selection),
-                    0.05 + 0.14 * selection.max(hover),
-                ),
+                self.accent.get(),
+                selection.max(hover * 0.55),
             );
             self.search_title(display_title, raw, y + 1.0, width - 18.0);
             self.text(
@@ -1217,5 +1292,39 @@ mod tests {
         assert_eq!(rank("focus", &["focus"], "focus timer", ""), Some(1));
         assert_eq!(rank("foucs", &["foucs"], "focus timer", ""), Some(4));
         assert_eq!(rank("3001", &["3001"], "open localhost:3000", ""), None);
+    }
+}
+
+#[test]
+fn tools_exposes_profiles_flows_and_panes() {
+    let mut m = Model::default();
+    m.flows = crate::config::Flow::choices(&crate::config::Config::default());
+    for query in ["tools", "profile", "flow"] {
+        m.search_edit = crate::textedit::TextEdit::new(96);
+        m.search_edit.insert(query);
+        let rows = results(&m);
+        if query == "flow" {
+            assert_eq!(rows.len(), 3);
+            m.timer = Some(crate::timer::Timer::start(
+                crate::timer::TimerKind::Focus,
+                10,
+                crate::timer::now_ms(),
+            ));
+            assert_eq!(
+                results(&m)
+                    .iter()
+                    .filter(|r| matches!(r.action, Action::RunFlow(_)))
+                    .count(),
+                1
+            );
+        }
+        assert!(
+            rows.iter().any(|r| match query {
+                "tools" => matches!(r.action, Action::SearchExample("profile")),
+                "profile" => matches!(r.action, Action::Set("general.profile", _)),
+                _ => matches!(r.action, Action::RunFlow(_)),
+            }),
+            "{query}"
+        );
     }
 }

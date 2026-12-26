@@ -1,6 +1,32 @@
 use super::*;
 
 #[test]
+fn late_cover_cannot_replace_the_current_track() {
+    let mut m = Model::default();
+    let now = Instant::now();
+    let one = song("One", true, 0);
+    let two = song("Two", true, 0);
+    let art = std::sync::Arc::new(ArtBitmap {
+        w: 1,
+        h: 1,
+        bgra: vec![0, 0, 255, 255],
+    });
+    m.apply_media(Some(one.clone()), now);
+    m.apply_cover(&one, art.clone());
+    m.apply_media(Some(song("One", false, 500)), now);
+    assert!(m.art.is_some());
+    m.apply_media(Some(two.clone()), now);
+    assert!(m.art.is_none());
+    m.apply_cover(&one, art.clone());
+    assert!(m.art.is_none());
+    m.apply_cover(&two, art.clone());
+    assert!(m.art.is_some());
+    m.apply_media(None, now);
+    m.apply_cover(&two, art);
+    assert!(m.art.is_none());
+}
+
+#[test]
 fn lyrics_are_not_looked_up_for_a_video_app() {
     let t0 = Instant::now();
     let mut m = Model::default();

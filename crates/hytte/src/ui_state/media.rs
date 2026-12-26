@@ -2,7 +2,7 @@
 
 use super::*;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct MediaInfo {
     pub title: String,
     pub artist: String,
@@ -12,6 +12,15 @@ pub struct MediaInfo {
     pub app: String,
     pub pos_ms: u64,
     pub dur_ms: u64,
+}
+
+impl MediaInfo {
+    pub fn same_track(&self, other: &Self) -> bool {
+        self.app == other.app
+            && self.title == other.title
+            && self.artist == other.artist
+            && self.album == other.album
+    }
 }
 
 /// The colour that best represents a picture: the average of its pixels weighted by how
@@ -71,9 +80,16 @@ pub(super) const LYRIC_CACHE: usize = 20;
 
 impl Model {
     pub fn apply_media(&mut self, m: Option<MediaInfo>, now: Instant) {
+        if self.art.is_some()
+            && !self
+                .media
+                .as_ref()
+                .zip(m.as_ref())
+                .is_some_and(|(a, b)| a.same_track(b))
+        {
+            self.set_art(None);
+        }
         if m.is_none() {
-            self.art = None;
-            self.art_accent = None;
             self.sleep_open = false;
             self.lyrics_open = false;
         }
@@ -176,6 +192,12 @@ impl Model {
     pub fn close_media_extras(&mut self) {
         self.sleep_open = false;
         self.lyrics_open = false;
+    }
+
+    pub fn apply_cover(&mut self, track: &MediaInfo, art: Arc<ArtBitmap>) {
+        if self.media.as_ref().is_some_and(|m| m.same_track(track)) {
+            self.set_art(Some(art));
+        }
     }
 
     pub fn set_art(&mut self, a: Option<Arc<ArtBitmap>>) {

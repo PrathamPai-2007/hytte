@@ -162,18 +162,21 @@ pub fn focus_app(aumid: &str) {
     if aumid.is_empty() {
         return;
     }
-    let stem = app_stem(aumid);
-    if let Some(h) = find_window(Find {
-        pid: 0,
-        stem: Some(stem),
-        hwnd: HWND::default(),
-    }) {
+    if let Some(h) = app_window(app_stem(aumid)) {
         focus_window(h);
     } else if aumid.contains('!') {
         let _ = std::process::Command::new("explorer")
             .arg(format!("shell:AppsFolder\\{aumid}"))
             .spawn();
     }
+}
+
+pub fn app_window(stem: String) -> Option<HWND> {
+    find_window(Find {
+        pid: 0,
+        stem: Some(stem),
+        hwnd: HWND::default(),
+    })
 }
 
 /// Whether `pid` owns a visible, captioned top-level window (what the Windows mixer lists).

@@ -206,24 +206,84 @@ impl Renderer {
         }
     }
 
+    /// Compare both opacity settings against the same backdrop.
+    pub(super) fn settings_preview(&self, cfg: &Config, y: f32, w: f32) {
+        let g = &cfg.general;
+        let skin = crate::skin::Skin::from_name(&g.skin);
+        let (a, b) = skin.body(self.light.get());
+        let body = mix3(a, b, 0.55);
+        let fg = self.fg();
+        let acc = self.accent.get();
+        self.fill_rr(0.0, y, w, 82.0, 14.0, self.cc(acc, 0.16));
+        for (idle, x) in [(false, w * 0.25), (true, w * 0.75)] {
+            let alpha = self.ease(
+                if idle { "preview-idle" } else { "preview-open" },
+                g.body_opacity(idle),
+            );
+            let pw = (w * 0.5 - 26.0).min(if idle { 96.0 } else { 180.0 });
+            let ph = if idle { 14.0 } else { 34.0 };
+            let cy = y + 30.0;
+            self.fill_rr(
+                x - pw / 2.0,
+                cy - ph / 2.0,
+                pw,
+                ph,
+                ph / 2.0,
+                self.cc(body, alpha),
+            );
+            if !idle {
+                let slots = g.layout().map(|(_, slot)| slot.to_owned());
+                let tiles = super::home::visible_tiles(&slots);
+                let center = (tiles.len() as f32 - 1.0) / 2.0;
+                for (i, tile) in tiles.iter().enumerate() {
+                    let icon = match *tile {
+                        "mic" => '\u{E720}',
+                        "awake" => '\u{E890}',
+                        "timer" => '\u{E916}',
+                        _ => '\u{E721}',
+                    };
+                    self.glyph_s(
+                        icon,
+                        x + (i as f32 - center) * pw * 0.28,
+                        cy,
+                        self.cc(fg, 0.93),
+                    );
+                }
+                if tiles.is_empty() {
+                    self.glyph_s('\u{E767}', x, cy, self.cc(fg, 0.93));
+                }
+            }
+            let label = if idle { "Idle" } else { "Open" };
+            self.text(
+                &format!("{label}  {:.0}%", g.body_opacity(idle) * 100.0),
+                &self.f.small_c,
+                x - w / 4.0,
+                y + 51.0,
+                w / 2.0,
+                20.0,
+                self.cc(fg, 0.82),
+            );
+        }
+    }
+
     /// The search field at the top of the settings window.
     pub(super) fn search_field(&self, query: &str, x: f32, y: f32, w: f32) {
         let (fg, acc) = (self.fg(), self.accent.get());
-        // The window sends every key here, so the field always looks focused.
-        self.fill_rr(x, y, w, 34.0, 17.0, self.cc(fg, 0.1));
+        let active = self.ease("settings-query", !query.is_empty() as u8 as f32);
+        self.fill_rr(x, y, w, 34.0, 10.0, self.cc(fg, 0.055));
         self.stroke_rr(
             x + 0.5,
             y + 0.5,
             w - 1.0,
             33.0,
-            17.0,
-            self.cc(acc, 0.85),
-            1.3,
+            10.0,
+            self.cc(mix3(fg, acc, active), 0.1 + 0.55 * active),
+            1.0,
             false,
         );
         // A still bar, not a blinking one: no idle frames.
         let cx = (x + 42.0 + self.caret_x(query, query.len())).min(x + w - 48.0);
-        self.fill_rr(cx, y + 8.0, 1.5, 18.0, 0.75, self.cc(acc, 0.95));
+        self.fill_rr(cx, y + 8.0, 1.5, 18.0, 0.75, self.cc(acc, 0.95 * active));
         // A magnifier.
         self.ring(x + 24.0, y + 16.0, 5.0, self.cc(fg, 0.55), 1.6);
         self.line(
@@ -390,6 +450,9 @@ impl Renderer {
             Row::Pick(label, key, opts, cur, off) if gut > 0.0 && is_numeric(&opts) => {
                 let (cur, shown) = match off {
                     None => (cur, String::new()),
+                    Some((_, Val::F(v))) if key == "general.idle_opacity" => {
+                        (opts.len(), format!("{:.0}%", v * 100.0))
+                    }
                     Some((text, _)) => (opts.len(), text),
                 };
                 self.pick_row(label, key, opts, cur, Some((key, shown)), y, w, gut)
@@ -629,7 +692,11 @@ impl Renderer {
     ) {
         let (fg, acc) = (self.fg(), self.accent.get());
         let extra = custom.is_some() as usize;
-        let pw = 206.0 + 40.0 * extra as f32;
+        let pw = if key == "general.idle_opacity" && w >= 490.0 {
+            304.0
+        } else {
+            206.0 + 40.0 * extra as f32
+        };
         let px = w - gut - 22.0 - pw;
         // The value in the file, when it is none of the steps, sits just left of the control.
         let shown_w =
@@ -659,17 +726,19 @@ impl Renderer {
                 );
             }
         }
-        self.fill_rr(px, y + 3.0, pw, 24.0, 12.0, self.cc(fg, 0.06));
-        let sw = pw / (opts.len() + extra) as f32;
+        self.fill_rr(px, y + 3.0, pw, 24.0, 8.0, self.cc(fg, 0.055));
+        let idle = key == "general.idle_opacity";
+        let bonus = if idle { 36.0 } else { 0.0 };
+        let sw = (pw - bonus) / (opts.len() + extra) as f32;
         // The lit segment slides to the chosen one.
         let at = self.ease(&format!("p:{key}"), cur as f32);
         self.fill_rr(
-            px + at * sw + 2.0,
+            px + at * sw + bonus * at.min(1.0) + 2.0,
             y + 5.0,
-            sw - 4.0,
+            sw + bonus * (1.0 - at).max(0.0) - 4.0,
             20.0,
-            10.0,
-            self.cc(acc, 0.26),
+            6.0,
+            self.cc(if key == "general.skin" { fg } else { acc }, 0.26),
         );
         let segments = opts
             .into_iter()
@@ -682,7 +751,8 @@ impl Renderer {
             })
             .chain(custom.map(|(hint, _)| ("Custom", Action::EditConfig(hint))));
         for (j, (name, action)) in segments.enumerate() {
-            let x = px + j as f32 * sw;
+            let x = px + j as f32 * sw + if j > 0 { bonus } else { 0.0 };
+            let sw = sw + if j == 0 { bonus } else { 0.0 };
             let hov = self.hit(x, y + 3.0, sw, 24.0, action);
             let on = j == cur;
             let h = self.ease(&format!("ph:{key}:{j}"), (hov && !on) as u8 as f32);
@@ -701,7 +771,8 @@ impl Renderer {
                 // A disc of the skin's body with a dot of its glow; the name sits left of the row.
                 let skin = crate::skin::Skin::ALL[j.min(crate::skin::Skin::ALL.len() - 1)];
                 let (cx, cy) = (x + sw / 2.0, y + 15.0);
-                let (_, bottom) = skin.body(self.light.get());
+                let (_, bottom) =
+                    skin.body(self.light.get() && skin != crate::skin::Skin::Graphite);
                 self.circle(cx, cy, 8.5, self.cc(bottom, 1.0));
                 self.circle(
                     cx,

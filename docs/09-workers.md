@@ -8,7 +8,7 @@ Each worker watches one part of the system and reports changes to the UI thread 
 
 | Worker | File | Mechanism | Event |
 |---|---|---|---|
-| Media | `media.rs` | WinRT change events + 30 s safety timeout | `Media`, `MediaArt` |
+| Media | `media.rs` | WinRT events and 250 ms status checks (350 ms without a session) | `Media`, `MediaArt` |
 | Privacy | `privacy.rs` | Registry change notifications + 10 s timeout | `Privacy` |
 | Mic and speaker | `mic.rs` | Endpoint-volume callbacks and device notifications (60 s timeout) | `MicMute`, `Speaker` |
 | Battery | `power.rs` | Power broadcasts plus a power-mode callback (5 min timeout) | `Power` |
@@ -39,10 +39,10 @@ Several Windows features (media sessions, OCR, `StorageFile`) are async-only Win
 Reads Windows' **System Media Transport Controls** (GSMTC), the data the volume flyout shows.
 
 1. Get the `GlobalSystemMediaTransportControlsSessionManager`, retrying every 5 s until available.
-2. Subscribe to `CurrentSessionChanged`; for the current session subscribe to `MediaPropertiesChanged`, `PlaybackInfoChanged` and `TimelinePropertiesChanged` (`Sub` unsubscribes on drop).
-3. Handlers only send `()` on a "poke" channel. The worker waits on it (30 s timeout), sleeps 60 ms to **coalesce bursts**, drains extra pokes, and re-reads everything once.
-4. It reads title, artist, playing state, source app id, position and duration into `MediaInfo` and sends `UiEvent::Media` on change.
-5. **Album art** is fetched only when app, title or artist changes: the thumbnail stream (≤ 8 MiB) is decoded with `image`, cropped to 64 × 64, premultiplied, and sent as `UiEvent::MediaArt` (`art_from_bytes`).
+2. Watch both the session list and current session. Subscribe to metadata, playback and timeline changes on the active session.
+3. A single-slot channel merges duplicate notifications. Events wake the watcher immediately. Check playback status every 250 ms and look for new sessions every 350 ms when none exists. Unchanged polls skip metadata until the 30 s refresh, or 500 ms when details are missing.
+4. On known sessions play and pause go directly to the UI. New sessions allow 90 ms for metadata before showing a temporary playing state. The log records the trigger and milliseconds from the start of the check to UI receipt and first frame submission. It does not measure player or Windows notification delay.
+5. A separate worker decodes the cover into a 64 × 64 premultiplied bitmap. Only the latest pending request is retained. The UI checks the app, title, artist and album before accepting a cover.
 
 Transport buttons call `media::control` on a short-lived thread. While a media scene shows, the renderer extrapolates the timeline from `media_stamp` so the bar moves smoothly between the app's infrequent updates.
 

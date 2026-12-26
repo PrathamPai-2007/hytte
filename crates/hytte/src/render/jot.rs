@@ -94,14 +94,18 @@ impl Renderer {
         let focused = m.typing == Some(f);
         let hov = self.hit(x, y, w - right, h, Action::Field(f));
         let fg = self.fg();
-        self.fill_rr(
-            x,
-            y,
-            w,
-            h,
-            12.0,
-            self.cc(fg, if hov || focused { 0.10 } else { 0.07 }),
+        let emphasis = self.tw(
+            tween::key("field-emphasis", (x.to_bits(), y.to_bits())),
+            if focused {
+                1.0
+            } else if hov {
+                0.5
+            } else {
+                0.0
+            },
+            motion::QUICK,
         );
+        self.surface(x, y, w, h, self.accent.get(), emphasis);
         if focused {
             self.stroke_rr(
                 x,
@@ -371,6 +375,7 @@ impl Renderer {
         let fg = self.fg();
         let hov = self.over(0.0, y, w, ROW_H);
         let cy = y + ROW_H / 2.0;
+        self.surface(10.0, y + 1.0, w - 20.0, ROW_H - 2.0, self.accent.get(), 0.0);
         if hov {
             self.fill_rr(
                 8.0,

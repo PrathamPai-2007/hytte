@@ -59,7 +59,7 @@ Two rules hold everywhere:
 | Task registry | messages; a 5 s tick only while tasks exist |
 | Bridge | both worker channels (`select!`) |
 | Ticker (frame clock) | `park()` while idle; `DwmFlush` or a 33 ms sleep while animating |
-| Media watcher | WinRT change events (30 s safety timeout) |
+| Media watcher | WinRT events and 250 ms status checks (350 ms without a session) |
 | Privacy watcher | registry change notifications (10 s safety timeout) |
 | Mic watcher | a channel fed by endpoint-volume and device callbacks (60 s timeout) |
 | Power watcher | a channel fed by `power::poke` (5 min timeout) |

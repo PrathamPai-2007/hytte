@@ -341,11 +341,21 @@ impl Ui {
                     self.model.interrupt(chip, now);
                 }
                 // Mid-seek, a late position update would yank the knob back.
-                UiEvent::Media(m) if !self.scrubbing(&Action::Seek) => {
+                UiEvent::Media(mut m, started, trigger) => {
+                    let playing = m.as_ref().is_some_and(|track| track.playing);
+                    if playing != self.model.media.as_ref().is_some_and(|track| track.playing) {
+                        self.media_timing = Some((started, Instant::now(), trigger, playing));
+                    }
+                    if self.scrubbing(&Action::Seek) {
+                        if let (Some(old), Some(new)) = (&self.model.media, &mut m) {
+                            if old.same_track(new) {
+                                new.pos_ms = old.pos_ms;
+                            }
+                        }
+                    }
                     self.model.apply_media(m, now)
                 }
-                UiEvent::Media(_) => {}
-                UiEvent::MediaArt(a) => self.model.set_art(a),
+                UiEvent::MediaArt(track, art) => self.model.apply_cover(&track, art),
                 UiEvent::MicMute(m) => self.model.mic_muted = m,
                 // Mid-drag, a late notification for an earlier level would pull the bar back.
                 UiEvent::Speaker(s) if !self.scrubbing(&Action::Volume) => self.model.speaker = s,
@@ -669,6 +679,9 @@ impl Ui {
         self.model.finish_peek = Duration::from_secs(new.general.finish_peek_secs);
         self.model.glow_gain = new.general.glow_gain();
         self.model.body_alpha = new.general.pill_opacity.clamp(0.4, 1.0);
+        self.model.home_tiles = new.general.layout().map(|(_, v)| v.to_owned());
+        self.model.profile = new.general.profile.clone();
+        self.model.flows = crate::config::Flow::choices(&new);
         self.model.task_rows = new.general.task_rows;
         self.model.agent_quiet = Duration::from_secs(new.agent.quiet_after_secs);
         self.model.pin_button = new.general.pin_button;

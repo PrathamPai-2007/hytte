@@ -388,3 +388,21 @@ fn concurrent_countdowns_queue_in_deadline_order_without_replacing_focus() {
     assert_eq!(model.countdown_alarm, Some(1));
     assert!(model.pending_alarms.is_empty());
 }
+
+#[test]
+fn expanded_headers_reserve_space_once_and_leave_the_dock_at_the_bottom() {
+    let m = Model::default();
+    for scene in [
+        Scene::ExpTimer,
+        Scene::ExpNotes,
+        Scene::ExpTodo,
+        Scene::ExpPower,
+        Scene::ExpAsk,
+        Scene::ExpWeather,
+    ] {
+        assert!(Panel::of(scene).is_some());
+        let (w, h) = m.scene_size(scene);
+        assert_eq!(m.size(scene), (w, h + 34.0));
+    }
+    assert_eq!(m.size(Scene::ExpHome), m.scene_size(Scene::ExpHome));
+}

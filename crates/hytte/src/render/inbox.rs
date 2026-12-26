@@ -155,14 +155,7 @@ impl Renderer {
                 Tone::Done => GREEN,
                 Tone::Info => BLUE,
             };
-            self.fill_rr(
-                16.0,
-                y,
-                w - 32.0,
-                INBOX_ROW_H - 3.0,
-                9.0,
-                self.cc(self.fg(), 0.05),
-            );
+            self.surface(16.0, y, w - 32.0, INBOX_ROW_H - 3.0, self.accent.get(), 0.0);
             let hovered = self.over(16.0, y, w - 32.0, INBOX_ROW_H - 3.0) || m.keyboard;
             let mut title_right = w - 24.0;
             if let Some(outcome) = outcome {

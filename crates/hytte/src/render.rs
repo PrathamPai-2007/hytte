@@ -54,10 +54,30 @@ mod weather;
 
 pub use settings_table::*;
 
-/// How far behind the one before it each group of a scene comes in (a share of the fade), and
-/// the most groups that are staggered (later ones come in with the last).
-const STAGGER_STEP: f32 = 0.06;
-const STAGGER_GROUPS: u8 = 5;
+/// Derive the whole reveal from the scene spring, including during a reversal.
+/// A quadratic delay keeps every row moving without a hard start threshold.
+/// Limit the slope correction to 0.6 so opacity always increases with progress.
+fn group_reveal(alpha: f32, index: u8) -> (f32, f32) {
+    let depth = index.min(5) as f32;
+    let a = alpha - 0.12 * depth * alpha * (1.0 - alpha);
+    (a, 0.5 * depth * (1.0 - a))
+}
+
+#[test]
+fn reveal_is_bounded_and_reversible() {
+    for i in [0, 1, 2, 3, 4, 5, 255] {
+        let mut prev = group_reveal(0.0, i);
+        assert_eq!(prev.0, 0.0);
+        for frame in 1..=100 {
+            let alpha = frame as f32 / 100.0;
+            let next = group_reveal(alpha, i);
+            assert!(next.0 > prev.0 && next.0 <= alpha);
+            assert!(next.1 <= prev.1 && prev.1 - next.1 < 0.05);
+            prev = next;
+        }
+        assert_eq!(prev, (1.0, 0.0));
+    }
+}
 
 type ShelfPreviewBitmap = (
     std::sync::Arc<crate::ui_state::ShelfPreviewImage>,
@@ -117,6 +137,8 @@ pub enum Action {
     InboxFile(PathBuf, bool),
     DropTarget(crate::transforms::Conv),
     OpenSearch,
+    OpenProfiles,
+    RunFlow(String),
     SelectPanel(Panel),
     BrowsePane(Panel),
     SearchPage(i32),
@@ -877,19 +899,20 @@ impl Renderer {
 
     /// What is drawn next belongs to the scene's `i`-th group (0 = its first). While the scene
     /// fades in, later groups come in a little after the earlier ones and rise a few px into
-    /// place, so a pane builds from the top instead of appearing as one block. A leaving scene
-    /// and a settled one are drawn whole: this does nothing then.
+    /// place, so a pane builds from the top instead of appearing as one block. Leaving panes
+    /// follow the same curve in reverse. Settled panes skip this work.
     pub(super) fn group(&self, i: u8) {
         let Some((alpha, fit, dx, dy)) = self.stagger.get() else {
             return;
         };
-        let i = i.min(STAGGER_GROUPS) as f32;
-        let a = ((alpha - STAGGER_STEP * i) / (1.0 - STAGGER_STEP * i)).clamp(0.0, 1.0);
+        let (a, rise) = group_reveal(alpha, i);
         self.ca.set(a * fit);
-        let rise = if i > 0.0 { (1.0 - a) * 4.0 } else { 0.0 };
         unsafe {
-            self.rt
-                .SetTransform(&mat(self.scale, self.ox.get() + dx, dy + rise))
+            self.rt.SetTransform(&mat(
+                self.scale,
+                self.ox.get() + dx,
+                self.oy.get() + dy + rise,
+            ))
         };
     }
 
@@ -1079,9 +1102,9 @@ impl Renderer {
         view: &SettingsView<'_>,
         hits: &mut Vec<Hit>,
     ) -> SettingsOut {
-        const COL: f32 = 560.0;
+        const COL: f32 = 624.0;
         const SIDE: f32 = 188.0;
-        const ROW: f32 = 34.0;
+        const ROW: f32 = 40.0;
         /// A sub-heading inside a card.
         const HEAD_H: f32 = 30.0;
         /// Right-hand column the reset button lives in, the same on every row.
@@ -1106,7 +1129,7 @@ impl Renderer {
         let bg = if view.light {
             [0.955, 0.955, 0.965]
         } else {
-            [0.085, 0.09, 0.105]
+            [0.047, 0.047, 0.052]
         };
         let mut sections = settings_table(cfg);
         for row in sections.iter_mut().flat_map(|s| s.rows.iter_mut()) {
@@ -1195,10 +1218,6 @@ impl Renderer {
         }
         let searching = !q.is_empty();
         let names: Vec<&str> = sections.iter().map(|s| s.name).collect();
-        let nav_bottom = 74.0 + names.len() as f32 * 36.0;
-        // Keep a fixed utility group in the sidebar when there is room. Short settings
-        // windows retain these actions in General so they remain reachable without overlap.
-        let side_tools = side > 0.0 && h - nav_bottom >= 300.0;
         let mut tops: Vec<f32> = Vec::with_capacity(sections.len());
         // A narrow window with little width: the two buttons get a row of their own.
         let two_rows = side == 0.0 && cw < 380.0;
@@ -1243,7 +1262,12 @@ impl Renderer {
             }
             self.ca.set(1.0);
             let filter_width = if cw >= 360.0 { 126.0 } else { 0.0 };
-            self.search_field(view.query, 0.0, y, cw - filter_width);
+            self.search_field(
+                view.query,
+                0.0,
+                y,
+                cw - filter_width - if filter_width > 0.0 { 10.0 } else { 0.0 },
+            );
             if filter_width > 0.0 {
                 self.window_button(
                     if changed_only {
@@ -1258,11 +1282,11 @@ impl Renderer {
                     },
                     "settings-changed-filter",
                     cw - filter_width,
-                    y,
+                    y + 2.0,
                     filter_width,
                 );
             }
-            y += 46.0;
+            y += 54.0;
             for (label, key, path) in sounds {
                 if !show_sounds && !(changed_only && !path.is_empty()) {
                     continue;
@@ -1356,15 +1380,20 @@ impl Renderer {
                 let lift = (1.0 - p) * 14.0;
                 tops.push(y);
                 self.text(
-                    &sec.name.to_uppercase(),
-                    &self.f.small,
-                    22.0,
+                    sec.name,
+                    &self.f.big,
+                    4.0,
                     y + lift,
-                    cw - 44.0,
-                    18.0,
-                    self.cc(acc, 0.95),
+                    cw - 8.0,
+                    24.0,
+                    self.cc(fg, 0.97),
                 );
-                let top = y + 24.0 + lift;
+                y += 34.0;
+                if sec.name == "Look and feel" && !searching {
+                    self.settings_preview(cfg, y + lift, cw);
+                    y += 92.0;
+                }
+                let top = y + lift;
                 // What the card shows: its rows (the rare ones only when unfolded or searched
                 // for), a small heading above each group, and the fold line last.
                 enum Item<'row> {
@@ -1402,13 +1431,13 @@ impl Renderer {
                 if rare > 0 && !searching {
                     items.push(Item::More(rare, open, changed));
                 }
-                if name == "General" && show_backup && !side_tools {
+                if name == "General" && show_backup && open {
                     items.push(Item::Head("Backup and restore"));
                     items.push(Item::Backup("Export backup", Some(false)));
                     items.push(Item::Backup("Export with Shelf files", Some(true)));
                     items.push(Item::Backup("Restore backup…", None));
                 }
-                if name == "General" && show_welcome && !side_tools {
+                if name == "General" && show_welcome && open {
                     items.push(Item::ReplayWelcome);
                 }
                 if name == "Panes" && show_packs {
@@ -1435,7 +1464,18 @@ impl Renderer {
                     _ => ROW,
                 };
                 let ch = items.iter().map(height).sum::<f32>() + 8.0;
-                self.fill_rr(0.0, top, cw, ch, 14.0, self.cc(fg, 0.045));
+                self.fill_rr(
+                    0.0,
+                    top,
+                    cw,
+                    ch,
+                    14.0,
+                    if view.light {
+                        self.cc([1.0; 3], 0.95)
+                    } else {
+                        self.cc(fg, 0.055)
+                    },
+                );
                 self.stroke_rr(
                     0.5,
                     top + 0.5,
@@ -1551,7 +1591,7 @@ impl Renderer {
                                 .get(row.key())
                                 .filter(|(at, _)| (at - row.at()).abs() > 0.004)
                                 .and_then(|(_, a)| a.clone());
-                            self.setting_row(row, reset, ry + 2.0, cw, RESET_GUT);
+                            self.setting_row(row, reset, ry + (h - 30.0) / 2.0, cw, RESET_GUT);
                         }
                         Item::Packs => {
                             if let Some(rows) = &pack_rows {
@@ -1586,6 +1626,8 @@ impl Renderer {
                             }
                             let label = if open {
                                 "Show fewer settings".to_string()
+                            } else if name == "General" {
+                                "More settings, backups and welcome tour".to_string()
                             } else {
                                 format!("Show {n} more settings")
                             };
@@ -1602,7 +1644,7 @@ impl Renderer {
                     }
                     ry += h;
                 }
-                y += 24.0 + ch + 22.0;
+                y += ch + 22.0;
             }
             self.ca.set(1.0);
             self.text(
@@ -1663,7 +1705,7 @@ impl Renderer {
                     side - 24.0,
                     32.0,
                     10.0,
-                    self.cc(acc, 0.22),
+                    self.cc(acc, if names.is_empty() { 0.0 } else { 0.16 }),
                 );
                 for (i, name) in names.iter().enumerate() {
                     let top = ny + i as f32 * 36.0;
@@ -1673,45 +1715,29 @@ impl Renderer {
                         self.fill_rr(12.0, top, side - 24.0, 32.0, 10.0, self.cc(fg, 0.06 * hh));
                     }
                     let a = if i == active { 1.0 } else { 0.62 + 0.3 * hh };
+                    let icon = match *name {
+                        "Look and feel" => '\u{E790}',
+                        "Home and focus" => '\u{E80F}',
+                        "Hotkeys" => '\u{E765}',
+                        "Panes" => '\u{ECA5}',
+                        "Alerts and reminders" => '\u{EA8F}',
+                        _ => '\u{E713}',
+                    };
+                    self.glyph_s(
+                        icon,
+                        30.0,
+                        top + 16.0,
+                        self.cc(if i == active { acc } else { fg }, a),
+                    );
                     self.text(
                         name,
                         &self.f.body,
-                        26.0,
+                        46.0,
                         top,
-                        side - 40.0,
+                        side - 60.0,
                         32.0,
                         self.cc(fg, a),
                     );
-                }
-                if side_tools {
-                    let tools_y = nav_bottom + 12.0;
-                    self.text(
-                        "QUICK ACTIONS",
-                        &self.f.small,
-                        22.0,
-                        tools_y,
-                        side - 44.0,
-                        18.0,
-                        self.cc(acc, 0.82),
-                    );
-                    for (i, (label, action)) in [
-                        ("Export backup", Action::BackupChoose(Some(false))),
-                        ("Export with Shelf files", Action::BackupChoose(Some(true))),
-                        ("Restore backup…", Action::BackupChoose(None)),
-                        ("Replay welcome tour", Action::ReplayWelcome),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        self.window_button(
-                            label,
-                            action,
-                            label,
-                            12.0,
-                            tools_y + 22.0 + i as f32 * 34.0,
-                            side - 24.0,
-                        );
-                    }
                 }
                 self.manual_button(12.0, h - 122.0, side - 24.0);
                 self.open_button(12.0, h - 84.0, side - 24.0);
@@ -1848,7 +1874,7 @@ impl Renderer {
         let fg = self.fg();
         let hov = self.hit(x, y, w, 30.0, action);
         let h = self.ease(key, hov as u8 as f32);
-        self.fill_rr(x, y, w, 30.0, 15.0, self.cc(fg, 0.07 + 0.06 * h));
+        self.fill_rr(x, y, w, 30.0, 9.0, self.cc(fg, 0.055 + 0.065 * h));
         self.text(label, &self.f.btn, x, y, w, 30.0, self.cc(fg, 0.9));
     }
 
@@ -1961,6 +1987,10 @@ impl Renderer {
         }
         self.art_gen.set(m.art_gen);
         *self.art.borrow_mut() = m.art.as_ref().and_then(|a| self.upload(a));
+        if m.art.is_some() && !self.reduced.get() {
+            let key = tween::key("media-cover", m.art_gen);
+            self.tweens.borrow_mut().set(key, 0.0, motion::ENTER, 0.002);
+        }
     }
 
     fn upload(&self, a: &crate::ui_state::ArtBitmap) -> Option<ID2D1Bitmap> {

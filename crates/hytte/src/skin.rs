@@ -188,7 +188,7 @@ impl Skin {
     /// Body gradient, top and bottom.
     pub fn body(self, light: bool) -> ([f32; 3], [f32; 3]) {
         match (self, light) {
-            (Skin::Graphite, false) => ([0.027, 0.027, 0.035], [0.075, 0.075, 0.095]),
+            (Skin::Graphite, false) => ([0.0; 3], [0.0; 3]),
             (Skin::Graphite, true) => ([0.97, 0.97, 0.985], [0.89, 0.89, 0.92]),
             (Skin::Aurora, false) => ([0.020, 0.070, 0.090], [0.055, 0.165, 0.215]),
             (Skin::Aurora, true) => ([0.93, 0.98, 0.98], [0.80, 0.92, 0.93]),
@@ -261,11 +261,8 @@ mod tests {
     }
 
     #[test]
-    fn graphite_is_exactly_what_shipped_before() {
-        assert_eq!(
-            Skin::Graphite.body(false),
-            ([0.027, 0.027, 0.035], [0.075, 0.075, 0.095])
-        );
+    fn obsidian_is_black_in_dark_mode_with_neutral_glow() {
+        assert_eq!(Skin::Graphite.body(false), ([0.0; 3], [0.0; 3]));
         assert_eq!(
             Skin::Graphite.body(true),
             ([0.97, 0.97, 0.985], [0.89, 0.89, 0.92])

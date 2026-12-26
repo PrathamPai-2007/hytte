@@ -35,7 +35,7 @@ pub struct General {
     pub open_on: String,
     /// Size of the pill, 0.7..1.6 (1.0 = as designed).
     pub pill_scale: f32,
-    /// Opacity of the idle pill (nothing to show) until it is pointed at, 0.2..1.0.
+    /// Opacity of the idle pill (nothing to show) until it is pointed at, 0.2..1.0, or 0 to follow the open pill.
     pub idle_opacity: f32,
     /// "calm", "normal" or "snappy": how fast the pill moves.
     pub animation: String,
@@ -56,6 +56,18 @@ pub struct General {
     pub monitor_hotkey: String,
     /// "dark" (default), "light", or "auto" (follow the Windows app theme).
     pub theme: String,
+    pub after_focus: String,
+    pub profile: String,
+    pub work_left: String,
+    pub work_middle: String,
+    pub work_right: String,
+    pub gaming_left: String,
+    pub gaming_middle: String,
+    pub gaming_right: String,
+    pub home_left: String,
+    pub home_middle: String,
+    pub home_right: String,
+
     /// Over a maximised window or a fullscreen video: "line" (shrink to a hairline), "hide",
     /// or "off" (stay as usual). Games always hide it completely.
     pub fullscreen: String,
@@ -188,6 +200,14 @@ pub fn parse_hotkey(s: &str) -> Option<(u32, u32)> {
 }
 
 impl General {
+    pub fn body_opacity(&self, idle: bool) -> f32 {
+        if idle && self.idle_opacity != 0.0 {
+            self.idle_opacity.clamp(0.2, 1.0)
+        } else {
+            self.pill_opacity.clamp(0.4, 1.0)
+        }
+    }
+
     /// What the border glow is multiplied by: `glow_strength` while `glow` is on, else 0.
     pub fn glow_gain(&self) -> f32 {
         if self.glow {
@@ -207,16 +227,16 @@ impl Default for General {
             adaptive_glow: true,
             compact_music_indicator: false,
             compact_minimal: false,
-            idle_width: 120,
+            idle_width: 96,
             glow: false,
             // 70 % of the settings slider (`render::GLOW_MAX`).
             glow_strength: 1.75,
-            pill_opacity: 0.9,
+            pill_opacity: 0.95,
             hover_delay_ms: 200,
             collapse_delay_ms: 100,
             open_on: "hover".into(),
             pill_scale: 1.0,
-            idle_opacity: 0.75,
+            idle_opacity: 0.0,
             animation: "normal".into(),
             start_panel: "last".into(),
             pin_button: true,
@@ -226,6 +246,18 @@ impl Default for General {
             hotkey: String::new(),
             monitor_hotkey: String::new(),
             theme: "auto".into(),
+            after_focus: String::new(),
+            profile: "personal".into(),
+            work_left: "timer".into(),
+            work_middle: "awake".into(),
+            work_right: "search".into(),
+            gaming_left: "mic".into(),
+            gaming_middle: "timer".into(),
+            gaming_right: "awake".into(),
+            home_left: "mic".into(),
+            home_middle: "awake".into(),
+            home_right: "search".into(),
+
             fullscreen: "line".into(),
             output_folder: None,
             allow_list: vec![],
@@ -609,6 +641,7 @@ pub struct Breaks {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    pub flows: BTreeMap<String, Flow>,
     pub notifications: Notifications,
     pub panes: Panes,
     pub weather: Weather,
@@ -1665,4 +1698,120 @@ hide_from_capture = true
         assert_eq!(out.matches("# how to").count(), 1, "{out}");
         assert!(parse(&out).is_some());
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Flow {
+    pub profile: String,
+    pub focus_minutes: u32,
+    pub awake: Option<bool>,
+}
+
+impl Flow {
+    pub fn valid(&self) -> bool {
+        matches!(self.profile.as_str(), "" | "personal" | "work" | "gaming")
+            && self.focus_minutes <= 180
+            && (!self.profile.is_empty() || self.awake.is_some() || self.focus_minutes > 0)
+    }
+
+    pub fn choices(cfg: &Config) -> BTreeMap<String, Self> {
+        let mut flows = BTreeMap::from([
+            (
+                "Deep work".into(),
+                Self {
+                    profile: "work".into(),
+                    focus_minutes: 50,
+                    awake: Some(true),
+                },
+            ),
+            (
+                "Quick focus".into(),
+                Self {
+                    profile: "work".into(),
+                    focus_minutes: 25,
+                    awake: Some(true),
+                },
+            ),
+            (
+                "Take a break".into(),
+                Self {
+                    profile: "personal".into(),
+                    focus_minutes: 0,
+                    awake: Some(false),
+                },
+            ),
+        ]);
+        flows.extend(cfg.flows.clone());
+        flows.retain(|name, flow| !name.trim().is_empty() && flow.valid());
+        flows
+    }
+}
+
+impl General {
+    pub fn layout(&self) -> [(&'static str, &str); 3] {
+        match self.profile.as_str() {
+            "work" => [
+                ("general.work_left", self.work_left.as_str()),
+                ("general.work_middle", self.work_middle.as_str()),
+                ("general.work_right", self.work_right.as_str()),
+            ],
+            "gaming" => [
+                ("general.gaming_left", self.gaming_left.as_str()),
+                ("general.gaming_middle", self.gaming_middle.as_str()),
+                ("general.gaming_right", self.gaming_right.as_str()),
+            ],
+            _ => [
+                ("general.home_left", self.home_left.as_str()),
+                ("general.home_middle", self.home_middle.as_str()),
+                ("general.home_right", self.home_right.as_str()),
+            ],
+        }
+    }
+}
+
+/// Commit both positions in one write, preserving comments and other profiles.
+pub fn swap_tiles(g: &General, a: usize, b: usize) -> std::io::Result<Option<Config>> {
+    let slots = g.layout();
+    let path = config_path();
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            toml::to_string_pretty(&Config::default()).unwrap_or_default()
+        }
+        Err(e) => return Err(e),
+    };
+    let Some(current) = parse(&text) else {
+        return Ok(None);
+    };
+    if current.general.layout() != slots {
+        return Ok(None);
+    }
+    let Some(next) = with_value(&text, slots[a].0, slots[b].1.to_owned())
+        .and_then(|s| with_value(&s, slots[b].0, slots[a].1.to_owned()))
+    else {
+        return Ok(None);
+    };
+    let Some(cfg) = parse(&next) else {
+        return Ok(None);
+    };
+    write_atomic(&path, &next)?;
+    Ok(Some(cfg))
+}
+
+#[test]
+fn profiles_and_flows_keep_separate_layouts() {
+    let mut cfg = Config::default();
+    let personal = cfg.general.layout().map(|(_, v)| v.to_owned());
+    cfg.general.profile = "work".into();
+    assert_ne!(cfg.general.layout().map(|(_, v)| v.to_owned()), personal);
+    cfg.general.work_left = "hide".into();
+    cfg.general.profile = "personal".into();
+    assert_eq!(cfg.general.layout().map(|(_, v)| v.to_owned()), personal);
+    assert!(Flow::choices(&cfg).contains_key("Deep work"));
+    assert!(!Flow {
+        focus_minutes: 181,
+        ..Flow::default()
+    }
+    .valid());
 }

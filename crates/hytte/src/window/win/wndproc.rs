@@ -285,7 +285,8 @@ pub(super) unsafe extern "system" fn wndproc(
                 if ui.scrub.is_some() {
                     ui.scrub_to();
                 }
-                if ui.drag.is_some() || ui.scrub.is_some() || placing {
+                let tile = ui.anim.scene == Scene::ExpHome && ui.pressed_action.as_ref().is_some_and(|a| a.home_tile().is_some());
+                if tile || ui.drag.is_some() || ui.scrub.is_some() || placing {
                     // Capture so a fast flick off the pill still reaches us and starts the drag.
                     unsafe {
                         SetCapture(hwnd);
@@ -371,6 +372,24 @@ pub(super) unsafe extern "system" fn wndproc(
                 {
                     ui.open_hover();
                     return;
+                }
+                if ui.anim.scene == Scene::ExpHome {
+                    let from = pressed.as_ref().and_then(Action::home_tile);
+                    let to = ui.hit_at().and_then(|h| h.action.home_tile());
+                    if let (Some(from),Some(to)) = (from,to) {
+                        if from != to {
+                            let slots = ui.cfg.general.layout();
+                            let find = |name: &str| slots.iter().position(|(_,v)| *v == name);
+                            if let (Some(a),Some(b)) = (find(from),find(to)) {
+                                match crate::config::swap_tiles(&ui.cfg.general,a,b) {
+                                    Ok(Some(cfg)) => ui.apply_config(cfg),
+                                    _ => ui.model.interrupt(crate::ui_state::Chip::new("Could not save Home layout", Instant::now()), Instant::now()),
+                                }
+                                ui.after_model_change(hwnd);
+                            }
+                            return;
+                        }
+                    }
                 }
                 if let Some(a) = pressed.filter(|a| ui.hit_at().is_some_and(|hit| &hit.action == a)) {
                     ui.run_action(hwnd, a);

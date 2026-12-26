@@ -10,6 +10,10 @@ impl Ui {
         if let Some(kind) = self.model.finish_timer(wall, now) {
             if kind == crate::timer::TimerKind::Focus {
                 self.model.focus_summary = self.model.held.take_summary();
+                if !self.cfg.general.after_focus.is_empty() {
+                    let name = self.cfg.general.after_focus.clone();
+                    self.run_flow(&name, true);
+                }
                 self.model.inbox.last_focus =
                     self.model.inbox.focus_start.take().map(|from| (from, now));
             }
@@ -301,16 +305,13 @@ impl Ui {
         let mut moving = self.anim.step(dt_anim);
         // The idle pill fades towards `idle_opacity` and back when it is pointed at.
         let idle = self.anim.scene == Scene::Idle && self.kb.is_none() && !self.inside;
-        let dim_to = if idle {
-            self.cfg.general.idle_opacity.clamp(0.2, 1.0)
-        } else {
-            1.0
-        };
+        let dim_to = self.cfg.general.body_opacity(idle);
         self.dim.set_target(dim_to as f64);
         if self.anim.reduce {
             self.dim.snap();
         }
         moving |= self.dim.advance(dt_anim);
+        self.model.body_alpha = self.dim.pos.clamp(0.2, 1.0) as f32;
 
         // Visibility: fade out then hide; show before fading in.
         let want_hidden = self.hidden();
@@ -402,10 +403,16 @@ impl Ui {
             let drawn = now.elapsed().as_micros() as u32;
             // A value the scene eases (hover, press, a bar) keeps the clock at the refresh rate.
             moving |= self.rend.tweening();
-            let a = (self.anim.vis.pos.clamp(0.0, 1.0) * self.dim.pos.clamp(0.0, 1.0) * 255.0)
-                .round() as u8;
+            let a = (self.anim.vis.pos.clamp(0.0, 1.0) * 255.0).round() as u8;
             self.rend
                 .present(hwnd, crop, origin.0, origin.1, a, heading);
+            if let Some((start, received, trigger, playing)) = self.media_timing.take() {
+                crate::logging::line(&format!(
+                    "media: playing={playing} via={trigger} check_to_ui={}ms check_to_frame={}ms scene={:?}",
+                    received.duration_since(start).as_millis(), start.elapsed().as_millis(),
+                    self.anim.scene
+                ));
+            }
             if self.rend.lost() && self.gpu_retry == 0 {
                 // Driver reset or adapter removed: rebuild the GPU pipeline and redraw.
                 crate::logging::line("gpu renderer: device lost, rebuilding");

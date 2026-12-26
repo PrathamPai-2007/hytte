@@ -70,6 +70,7 @@ impl Row {
     pub(super) fn at(&self) -> f32 {
         match self {
             Row::Switch(_, _, on) => *on as u8 as f32,
+            Row::Pick(_, "general.idle_opacity", _, _, Some((_, Val::F(v)))) => 10.0 + *v as f32,
             Row::Pick(_, _, _, i, off) => *i as f32 + if off.is_none() { 0.0 } else { 0.5 },
             Row::PickCustom(_, _, _, i, ..) => *i as f32,
             Row::Opacity(v) | Row::Glow(v, _) | Row::Hue(v, _) | Row::Vivid(v, _) => *v,
@@ -109,9 +110,10 @@ pub struct Section {
     pub groups: Vec<&'static str>,
 }
 
-/// The five cards, and which of the table's runs go into each (run, sub-heading), in order.
-const CARDS: [(&str, &[(&str, &str)]); 5] = [
+/// The settings cards, and which of the table's runs go into each (run, sub-heading), in order.
+const CARDS: [(&str, &[(&str, &str)]); 6] = [
     ("Look and feel", &[("Look and feel", "")]),
+    ("Home and focus", &[("Home and focus", "")]),
     ("General", &[("Behaviour", "")]),
     ("Hotkeys", &[("Hotkeys", "")]),
     (
@@ -139,14 +141,23 @@ const CARDS: [(&str, &[(&str, &str)]); 5] = [
     ),
 ];
 
+const HOME_CHOICES: &[(&str, &str)] = &[
+    ("Mic", "mic"),
+    ("Awake", "awake"),
+    ("Search", "search"),
+    ("Timer", "timer"),
+    ("Hide", "hide"),
+];
+
 /// Settings that are tuning, not everyday switches: each card folds them behind "More settings"
 /// (search and the card's own toggle still show them).
 const RARE: &[&str] = &[
+    "general.idle_width",
+    "general.compact_minimal",
+    "general.compact_music_indicator",
     "general.hover_delay_ms",
     "general.open_on",
     "general.collapse_delay_ms",
-    "general.pill_opacity",
-    "general.idle_opacity",
     "general.animation",
     "general.glow_strength",
     "general.adaptive_glow",
@@ -181,7 +192,7 @@ pub fn is_rare(key: &str) -> bool {
     RARE.contains(&key)
 }
 
-/// Gather the table's runs into the five cards.
+/// Gather the table's runs into the settings cards.
 fn regroup(mut raw: Vec<Raw>) -> Vec<Section> {
     let mut cards = Vec::new();
     for (name, parts) in CARDS {
@@ -277,12 +288,15 @@ pub(super) fn label_key(key: &str) -> &str {
 /// for a setting whose label says it all.
 pub fn help(key: &str) -> &'static str {
     match key {
+        "general.after_focus" => "When Focus finishes, Take a break returns to Personal and turns off Keep Awake.",
+        "general.profile" => "Each profile saves its own Home tiles. Drag one tile onto another to swap them.",
+        "general.work_left" | "general.work_middle" | "general.work_right" | "general.gaming_left" | "general.gaming_middle" | "general.gaming_right" | "general.home_left" | "general.home_middle" | "general.home_right" => "Choose a Home tile. Repeated tiles appear once. Hiding all three leaves Search.",
         "general.theme" => "Dark, light, or follow the Windows color mode.",
         "general.hover_delay_ms" => "How long the pointer must rest on the pill before it opens. Instant opens at once.",
         "general.open_on" => "Hover opens the pill when you rest the pointer on it; Click waits for a click.",
         "general.collapse_delay_ms" => "How long the pill stays open after the pointer leaves it.",
-        "general.pill_opacity" => "How see-through the open pill is.",
-        "general.idle_opacity" => "How faint the closed pill gets while you are not using it.",
+        "general.pill_opacity" => "Controls transparency without changing the skin colour. Choose 100% to hide the desktop behind the pill.",
+        "general.idle_opacity" => "Same as open follows the opacity slider. For a custom value, set idle_opacity from 0.2 to 1.0 in config.toml.",
         "general.pill_scale" => "Scales the whole pill and its panels (1.0 is normal).",
         "general.animation" => "Speed of the open and close animation.",
         "general.hotkey" => "A key combination that opens the pill from any app, to use it with the keyboard. Click, then press the keys; Backspace turns it off.",
@@ -316,7 +330,7 @@ pub fn help(key: &str) -> &'static str {
         "breaks.water_min" => "A card reminds you to drink some water.",
         "media.lyrics_live" => "Highlights the line being sung when the lyrics are timed. Off shows the words to scroll through.",
         "media.lyrics" => "Shows the words of the song that is playing. Looking them up sends the song title and artist to lrclib.net.",
-        "general.skin" => "The colours of the pill: Slate (graphite in the file) is the original dark look; Accent follows your Windows accent colour; Custom is a colour you choose.",
+        "general.skin" => "The colours of the pill: Obsidian is pure black in dark mode; Accent follows your Windows accent colour; Custom is a colour you choose.",
         "panes.home" => "The Quick controls are the home pane and always show. You can move them.",
         "panes.media" => "Shows the Music pane while something plays.",
         "panes.shelf" => "Shows the Shelf while it holds files.",
@@ -440,7 +454,7 @@ fn raw_table(c: &Config) -> Vec<Raw> {
                 pick_f(
                     "Opacity when idle",
                     "general.idle_opacity",
-                    &[("100%", 1.0), ("75%", 0.75), ("50%", 0.5), ("30%", 0.3)],
+                    &[("Same as open", 0.0), ("100%", 1.0), ("50%", 0.5)],
                     g.idle_opacity as f64,
                 ),
                 pick_f(
@@ -482,6 +496,35 @@ fn raw_table(c: &Config) -> Vec<Raw> {
                     "general.idle_width",
                     &[("Narrow", 96), ("Normal", 120), ("Wide", 176)],
                     i64::from(g.idle_width),
+                ),
+            ],
+        },
+        Raw {
+            name: "Home and focus",
+            rows: vec![
+                pick_s(
+                    "Home profile",
+                    "general.profile",
+                    &[
+                        ("Personal", "personal"),
+                        ("Work", "work"),
+                        ("Gaming", "gaming"),
+                    ],
+                    &g.profile,
+                ),
+                pick_s("Home left", g.layout()[0].0, HOME_CHOICES, g.layout()[0].1),
+                pick_s(
+                    "Home middle",
+                    g.layout()[1].0,
+                    HOME_CHOICES,
+                    g.layout()[1].1,
+                ),
+                pick_s("Home right", g.layout()[2].0, HOME_CHOICES, g.layout()[2].1),
+                pick_s(
+                    "After focus",
+                    "general.after_focus",
+                    &[("No flow", ""), ("Take a break", "Take a break")],
+                    &g.after_focus,
                 ),
             ],
         },
@@ -953,7 +996,7 @@ fn skin_row(cur: &str) -> Row {
         "Pill skin",
         "general.skin",
         &[
-            ("Slate", "graphite"),
+            ("Obsidian", "graphite"),
             ("Aurora", "aurora"),
             ("Ember", "ember"),
             ("Moss", "moss"),
@@ -1059,7 +1102,23 @@ mod card_tests {
     use super::*;
 
     #[test]
-    fn five_cards_hold_every_row_once() {
+    fn idle_opacity_tracks_open_only_when_linked() {
+        let mut g = Config::default().general;
+        assert_eq!(g.body_opacity(false), 0.95);
+        assert_eq!(g.body_opacity(true), 0.95);
+        g.pill_opacity = 0.62;
+        assert_eq!(g.body_opacity(true), 0.62);
+        g.pill_opacity = 0.9;
+        assert_eq!(g.body_opacity(true), 0.9);
+        for opacity in [1.0, 0.5, 0.75] {
+            g.idle_opacity = opacity;
+            assert_eq!(g.body_opacity(true), opacity);
+            assert_eq!(g.body_opacity(false), 0.9);
+        }
+    }
+
+    #[test]
+    fn cards_hold_every_row_once() {
         let c = Config::default();
         let raw_rows: usize = raw_table(&c).iter().map(|r| r.rows.len()).sum();
         let cards = settings_table(&c);
@@ -1068,6 +1127,7 @@ mod card_tests {
             names,
             [
                 "Look and feel",
+                "Home and focus",
                 "General",
                 "Hotkeys",
                 "Panes",

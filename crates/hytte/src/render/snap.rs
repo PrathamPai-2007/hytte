@@ -173,7 +173,7 @@ fn render_crop(
     draws: usize,
 ) -> (i32, i32, Vec<u8>) {
     let mut an = Anim::new(120.0, 24.0);
-    an.set_scene(scene, m.size(scene), m.glow(scene));
+    an.set_scene(scene, r.measured_size(m, scene), m.glow(scene));
     for _ in 0..240 {
         an.step(1.0 / 60.0);
     }
@@ -1097,6 +1097,14 @@ fn snapshots() {
     shoot(&mut r, &dir, "power-charging", &m, Scene::ExpPower, false);
     m.speaker = Some((0.64, false));
     shoot(&mut r, &dir, "home", &m, Scene::ExpHome, false);
+    let old_alpha = m.body_alpha;
+    m.body_alpha = 0.4;
+    m.home_tiles = ["timer", "hide", "mic"].map(String::from);
+    shoot(&mut r, &dir, "home-glass", &m, Scene::ExpHome, false);
+    m.home_tiles = ["hide"; 3].map(String::from);
+    shoot(&mut r, &dir, "home-hidden", &m, Scene::ExpHome, false);
+    m.home_tiles = Default::default();
+    m.body_alpha = old_alpha;
     shoot(&mut r, &dir, "home-light", &m, Scene::ExpHome, true);
     m.mic_muted = true;
     m.speaker = Some((0.92, false));
@@ -2010,6 +2018,22 @@ fn workflow_snapshots() {
     let now = Instant::now();
     let mut m = model();
     m.now = Some(now);
+    m.flows = crate::config::Flow::choices(&Config::default());
+    m.profile = "personal".to_owned();
+    for query in ["tools", "profile", "flow"] {
+        m.selected = Some(Panel::Search);
+        m.search_edit = crate::textedit::TextEdit::new(96);
+        m.search_edit.insert(query);
+        shoot(
+            &mut r,
+            &dir,
+            &format!("workflow-{query}"),
+            &m,
+            Scene::ExpSearch,
+            false,
+        );
+    }
+    m.search_edit = crate::textedit::TextEdit::new(96);
     m.selected = Some(Panel::Home);
     m.speaker = Some((0.64, false));
     m.brightness = Some(46);

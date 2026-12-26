@@ -58,7 +58,7 @@ Thread-local, accessed through `with_ui` ([section 3](03-architecture.md#ownersh
 | `thumb_req`, `tabs`, `vdm` | Thumbnails requested, terminal-tabs worker, virtual desktop manager. |
 | `scrub` | Volume bar or timeline being dragged (`Action::Volume` / `Seek`) and its edges. |
 | `ringing`, `awake_on` | Timer alarm playing; keep-awake held. |
-| `dim` | Idle pill visibility: eases towards `idle_opacity` while nothing shows and the pointer is away, else 1; scales `present`'s alpha. |
+| `dim` | Idle pill visibility: eases towards `idle_opacity` while nothing shows and the pointer is away, otherwise eases to the open body opacity. |
 | `last_snip`, `snip_seq`, `shots`, `paste` | Screenshot tracking: hash of the last one (the Snipping Tool can announce twice), clipboard sequence number, shelf screenshots with arrival times, newest awaiting Ctrl+V ([section 10](10-shelf-and-drop-vault.md#screenshots)). |
 | `gpu_retry` | GPU rebuild backoff in ms (0 when healthy). |
 

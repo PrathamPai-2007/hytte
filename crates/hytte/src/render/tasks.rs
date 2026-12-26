@@ -31,6 +31,7 @@ impl Renderer {
                 None => false,
             };
             // Hovered, a row that leads somewhere says so: an "open" arrow after its label.
+            self.surface(8.0, y + 1.5, w - 16.0, 31.0, task_color(t), 0.0);
             let go = if row_hov { 18.0 } else { 0.0 };
             let label_w = w - 42.0 - right_w - close_w - 22.0 - go;
             if row_hov {
