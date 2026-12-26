@@ -580,7 +580,11 @@ impl PullBar {
 
     /// 0..1, or None before any layer started.
     pub fn fraction(&self) -> Option<f32> {
-        (self.total > 0).then(|| self.done as f32 / self.total as f32)
+        if self.total > 0 {
+            Some(self.done as f32 / self.total as f32)
+        } else {
+            None
+        }
     }
 }
 
